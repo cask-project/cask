@@ -35,6 +35,7 @@ fn shim() -> PathBuf {
 /// The paths of the entries in a stored uncompressed layer.
 #[cfg(target_os = "linux")]
 fn layer_entries(store: &BlobStore, digest: &cask_core::Sha256Digest) -> Vec<String> {
+    use std::io::Read;
     let mut data = Vec::new();
     store
         .open_blob(digest)

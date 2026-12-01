@@ -17,6 +17,7 @@ thiserror = "2"
 cask-runtime = { path = "../cask-runtime" }
 
 [dev-dependencies]
+cask-core = { path = "../cask-core" }
 tempfile = "3"
 
 [lints]
