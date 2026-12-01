@@ -28,6 +28,8 @@ fn main() {
     let bind_src = work.path().join("bind-src");
     fs::create_dir_all(rootfs.join("etc")).unwrap();
     fs::write(rootfs.join("etc/marker.txt"), "from-rootfs").unwrap();
+    fs::write(rootfs.join("etc/masked.txt"), "secret").unwrap();
+    fs::create_dir_all(rootfs.join("etc/ro-dir")).unwrap();
     fs::create_dir_all(&bind_src).unwrap();
     fs::write(bind_src.join("bound.txt"), "from-bind").unwrap();
     fs::write(work.path().join("host-only.txt"), "host").unwrap();
@@ -68,7 +70,11 @@ fn child() {
         destination: "/data".into(),
         read_only: true,
     }];
-    pivot_into_rootfs(Path::new(&rootfs), &binds).expect("pivot into rootfs");
+    let protections = cask_runtime::rootfs::Protections {
+        masked: vec!["/etc/masked.txt".into()],
+        readonly: vec!["/etc/ro-dir".into()],
+    };
+    pivot_into_rootfs(Path::new(&rootfs), &binds, &protections).expect("pivot into rootfs");
 
     assert_eq!(
         fs::read_to_string("/etc/marker.txt").expect("rootfs file"),
@@ -86,6 +92,17 @@ fn child() {
     assert!(
         !Path::new("/.cask-old-root").exists(),
         "old root must be detached"
+    );
+    // A masked file is hidden: it reads as empty.
+    assert_eq!(
+        fs::read_to_string("/etc/masked.txt").expect("masked file"),
+        "",
+        "masked file must read empty"
+    );
+    // A read-only path cannot be written.
+    assert!(
+        fs::write("/etc/ro-dir/new.txt", "x").is_err(),
+        "read-only path must reject writes"
     );
 
     let pids: Vec<String> = fs::read_dir("/proc")
