@@ -174,6 +174,43 @@ fn lifecycle_create_start_state_kill_delete() {
 }
 
 #[test]
+fn exit_state_is_recorded_after_the_container_closes_its_stdio() {
+    // The logs are files, not pipes, so nothing is left reading when the container
+    // closes its stdio. The shim must still record the exit, and the record must be
+    // written before the shim exits.
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().join("state");
+    let bundle = make_bundle(
+        &work.path().join("bundle"),
+        &["sh", "-c", "exec >&- 2>&-; exit 4"],
+    );
+    let id = "closed-stdio";
+
+    let (ok, _, err) = rt(&root, &["create", id, "--bundle", bundle.to_str().unwrap()]);
+    assert!(ok, "create failed: {err}");
+    let (ok, _, err) = rt(&root, &["start", id]);
+    assert!(ok, "start failed: {err}");
+
+    wait_for(&root, id, Status::Stopped);
+    let record = state::read(&root, id).unwrap();
+    assert_eq!(
+        record.exit_code,
+        Some(4),
+        "exit code must be recorded: {record:?}"
+    );
+
+    // The shim must not have hit an error while recording the exit.
+    let shim_log = fs::read_to_string(state::log_path(&root, id, "shim")).unwrap_or_default();
+    assert!(
+        shim_log.is_empty(),
+        "shim.log must be empty, got: {shim_log}"
+    );
+
+    let (ok, _, err) = rt(&root, &["delete", id]);
+    assert!(ok, "delete failed: {err}");
+}
+
+#[test]
 fn exit_code_and_stderr_are_recorded() {
     let work = tempfile::tempdir().unwrap();
     let root = work.path().join("state");
