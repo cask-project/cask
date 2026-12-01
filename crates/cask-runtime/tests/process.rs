@@ -142,7 +142,7 @@ fn main() {
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.status.success(), "probe failed: {stdout}");
     assert!(
-        stdout.contains("probe: before-ok after-eperm"),
+        stdout.contains("probe: before-ok after-eperm clone3-eperm"),
         "probe output: {stdout}"
     );
 
@@ -176,15 +176,19 @@ fn seccomp_probe() {
     use cask_runtime::process::apply_default_seccomp;
 
     let before = persona_query();
+    let clone3_before = clone3_errno();
     apply_default_seccomp().expect("apply default seccomp");
     let after = persona_query();
+    let clone3_after = clone3_errno();
 
     let before_ok = before.is_ok();
     let after_eperm = matches!(&after, Err(e) if e.raw_os_error() == Some(libc::EPERM));
+    let clone3_eperm = clone3_after == libc::EPERM && clone3_before != libc::EPERM;
     println!(
-        "probe: before-{} after-{}",
+        "probe: before-{} after-{} clone3-{}",
         if before_ok { "ok" } else { "failed" },
-        if after_eperm { "eperm" } else { "other" }
+        if after_eperm { "eperm" } else { "other" },
+        if clone3_eperm { "eperm" } else { "other" }
     );
 }
 
@@ -200,6 +204,19 @@ fn persona_query() -> std::io::Result<libc::c_long> {
         Err(std::io::Error::last_os_error())
     } else {
         Ok(r)
+    }
+}
+
+/// Calls `clone3` with null arguments. Returns the errno: EPERM when the filter denies it.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn clone3_errno() -> i32 {
+    // SAFETY: clone3 with a null argument and size 0 fails before it creates anything.
+    let r = unsafe { libc::syscall(libc::SYS_clone3, std::ptr::null::<u8>(), 0 as libc::size_t) };
+    if r < 0 {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    } else {
+        0
     }
 }
 
