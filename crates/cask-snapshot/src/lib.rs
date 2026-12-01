@@ -15,6 +15,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 pub mod backend;
+pub mod volumes;
 
 use cask_content::Compression;
 use cask_core::Sha256Digest;
