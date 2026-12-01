@@ -7,19 +7,30 @@
 //! blob store, and deletions become OCI whiteouts. A failed RUN stops the build and reports
 //! its line. Layers written before the failure stay in the store.
 //!
+//! COPY and RUN steps go through the build cache. A step whose key is cached replays its
+//! stored layer and does not run. At the end the image config and manifest are written into
+//! the blob store.
+//!
 //! Note: this executor diffs the working tree. The whitepaper's overlayfs snapshots are a
 //! later refinement, so the mount machinery is not used here yet.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use cask_content::{BlobStore, LayerRecord};
 use cask_core::Sha256Digest;
 use sha2::{Digest, Sha256};
 
+use crate::cache::{self, CacheEntry, LayerCache, step_key};
 use crate::containerfile::{Form, Instruction, Step};
+
+/// OCI media types for the config, manifest and layers this executor writes.
+const OCI_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
+const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+const OCI_LAYER: &str = "application/vnd.oci.image.layer.v1.tar";
 
 /// Image config collected during the build.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -41,6 +52,14 @@ pub struct BuildOutput {
     pub layers: Vec<LayerRecord>,
     /// The image config.
     pub config: ImageConfig,
+    /// Digest of the config blob written to the store.
+    pub config_digest: Sha256Digest,
+    /// Digest of the image manifest blob written to the store.
+    pub manifest_digest: Sha256Digest,
+    /// Steps served from the build cache.
+    pub cache_hits: usize,
+    /// RUN steps that actually ran.
+    pub runs: usize,
 }
 
 /// Errors from a build.
@@ -87,8 +106,8 @@ pub enum BuildError {
     /// A container could not be run.
     #[error("container: {0}")]
     Container(String),
-    /// Storing a layer failed.
-    #[error("store layer: {0}")]
+    /// Storing a layer or image document failed.
+    #[error("store: {0}")]
     Store(String),
 }
 
@@ -112,7 +131,6 @@ type Manifest = BTreeMap<PathBuf, Entry>;
 
 /// Walks a tree and records every entry, without following symlinks.
 fn manifest(root: &Path) -> Result<Manifest, BuildError> {
-    use std::os::unix::fs::PermissionsExt;
     let mut out = BTreeMap::new();
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
@@ -153,7 +171,6 @@ fn manifest(root: &Path) -> Result<Manifest, BuildError> {
 
 /// Copies a tree, preserving symlinks and permissions.
 fn copy_tree(src: &Path, dst: &Path) -> Result<(), BuildError> {
-    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(dst).map_err(|e| io_err("create", dst, e))?;
     for entry in fs::read_dir(src).map_err(|e| io_err("read", src, e))? {
         let entry = entry.map_err(|e| io_err("read", src, e))?;
@@ -275,11 +292,185 @@ fn commit(
     }))
 }
 
+/// The digest of a text, as a string.
+fn digest_of(text: &str) -> String {
+    Sha256Digest::from_bytes(Sha256::digest(text.as_bytes()).into()).to_string()
+}
+
+/// The digest of the COPY sources: each source's path and its contents or tree.
+fn sources_digest(context: &Path, sources: &[String], line: usize) -> Result<String, BuildError> {
+    let mut hasher = Sha256::new();
+    for src in sources {
+        let from = context.join(src);
+        if !from.exists() {
+            return Err(BuildError::MissingSource {
+                line,
+                path: src.clone(),
+            });
+        }
+        hasher.update(src.as_bytes());
+        hasher.update([0u8]);
+        if from.is_dir() {
+            for (path, entry) in manifest(&from)? {
+                hasher.update(path.to_string_lossy().as_bytes());
+                hasher.update(format!("{entry:?}").as_bytes());
+            }
+        } else {
+            let mode = fs::metadata(&from)
+                .map_err(|e| io_err("stat", &from, e))?
+                .permissions()
+                .mode();
+            hasher.update(mode.to_le_bytes());
+            let data = fs::read(&from).map_err(|e| io_err("read", &from, e))?;
+            hasher.update(&data);
+        }
+        hasher.update([0u8]);
+    }
+    Ok(Sha256Digest::from_bytes(hasher.finalize().into()).to_string())
+}
+
+/// Copies COPY sources from the build context into the working tree.
+fn copy_sources(
+    work: &Path,
+    context: &Path,
+    sources: &[String],
+    dest: &str,
+    line: usize,
+) -> Result<(), BuildError> {
+    let dest_dir = work.join(dest.trim_start_matches('/'));
+    fs::create_dir_all(&dest_dir).map_err(|e| io_err("create", &dest_dir, e))?;
+    for src in sources {
+        let from = context.join(src);
+        if !from.exists() {
+            return Err(BuildError::MissingSource {
+                line,
+                path: src.clone(),
+            });
+        }
+        let name = from.file_name().map(PathBuf::from).unwrap_or_default();
+        let to = dest_dir.join(&name);
+        if from.is_dir() {
+            copy_tree(&from, &to)?;
+        } else {
+            fs::copy(&from, &to).map_err(|e| io_err("copy", &from, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// The result of looking a step up in the cache.
+enum Replay {
+    /// No usable entry: the step must run.
+    Miss,
+    /// The step's result is in the cache. It holds the layer, if the step wrote one.
+    Hit(Option<LayerRecord>),
+}
+
+/// Looks up a step. On a hit the stored layer is applied to the working tree, and a layer
+/// that is missing from the store counts as a miss.
+fn replay(
+    cache: &LayerCache,
+    key: &Sha256Digest,
+    store: &BlobStore,
+    work: &Path,
+) -> Result<Replay, BuildError> {
+    match cache.get(key) {
+        Some(CacheEntry::NoChange) => Ok(Replay::Hit(None)),
+        Some(CacheEntry::Layer(digest)) if store.contains(&digest) => {
+            let file = store
+                .open_blob(&digest)
+                .map_err(|e| BuildError::Store(e.to_string()))?;
+            let size = file
+                .metadata()
+                .map_err(|e| io_err("stat", &store.blob_path(&digest), e))?
+                .len();
+            cache::apply_layer(file, work).map_err(|e| io_err("apply", work, e))?;
+            Ok(Replay::Hit(Some(LayerRecord {
+                digest,
+                size,
+                diff_id: digest,
+            })))
+        }
+        _ => Ok(Replay::Miss),
+    }
+}
+
+/// Writes a JSON document into the store and returns its digest.
+fn put_document(store: &BlobStore, bytes: &[u8]) -> Result<Sha256Digest, BuildError> {
+    store
+        .write_verified(bytes, None)
+        .map_err(|e| BuildError::Store(e.to_string()))
+}
+
+/// The OCI name of the host architecture.
+fn oci_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+/// Writes the image config and manifest for a build into the store. Returns the config and
+/// manifest digests.
+fn assemble(
+    store: &BlobStore,
+    config: &ImageConfig,
+    layers: &[LayerRecord],
+) -> Result<(Sha256Digest, Sha256Digest), BuildError> {
+    let mut inner = serde_json::Map::new();
+    if !config.env.is_empty() {
+        inner.insert("Env".into(), serde_json::json!(config.env));
+    }
+    if !config.cmd.is_empty() {
+        inner.insert("Cmd".into(), serde_json::json!(config.cmd));
+    }
+    if !config.entrypoint.is_empty() {
+        inner.insert("Entrypoint".into(), serde_json::json!(config.entrypoint));
+    }
+    let diff_ids: Vec<String> = layers.iter().map(|l| l.diff_id.to_string()).collect();
+    let image = serde_json::json!({
+        "architecture": oci_arch(),
+        "os": "linux",
+        "config": inner,
+        "rootfs": { "type": "layers", "diff_ids": diff_ids },
+        "history": []
+    });
+    let image_bytes = serde_json::to_vec(&image).map_err(|e| BuildError::Store(e.to_string()))?;
+    let config_digest = put_document(store, &image_bytes)?;
+
+    let layer_descriptors: Vec<serde_json::Value> = layers
+        .iter()
+        .map(|l| {
+            serde_json::json!({
+                "mediaType": OCI_LAYER,
+                "digest": l.digest.to_string(),
+                "size": l.size
+            })
+        })
+        .collect();
+    let manifest = serde_json::json!({
+        "schemaVersion": 2,
+        "mediaType": OCI_MANIFEST,
+        "config": {
+            "mediaType": OCI_CONFIG,
+            "digest": config_digest.to_string(),
+            "size": image_bytes.len()
+        },
+        "layers": layer_descriptors
+    });
+    let manifest_bytes =
+        serde_json::to_vec(&manifest).map_err(|e| BuildError::Store(e.to_string()))?;
+    let manifest_digest = put_document(store, &manifest_bytes)?;
+    Ok((config_digest, manifest_digest))
+}
+
 /// Runs the steps of a parsed recipe.
 ///
 /// `base` is a directory holding the base image's rootfs. `context` holds the COPY
 /// sources. `state` is a scratch directory for the working tree and the runtime's state.
-/// `shim` is the cask-shim binary, which RUN steps need.
+/// `shim` is the cask-shim binary, which RUN steps need. The build cache lives in the
+/// store's root, under `build-cache`.
 pub fn build(
     steps: &[Step],
     base: &Path,
@@ -304,54 +495,85 @@ pub fn build(
     let base_digest = Sha256Digest::from_bytes(Sha256::digest(&base_tar).into());
     copy_tree(base, &work)?;
 
+    let cache_dir = store.root().join("build-cache");
+    let cache = LayerCache::open(&cache_dir).map_err(|e| io_err("open", &cache_dir, e))?;
+
+    // The chain starts at the base. Each keyed step's key becomes the parent of the next, so
+    // a key depends on everything before it in the build.
+    let mut chain = base_digest;
     let mut config = ImageConfig::default();
     let mut layers = Vec::new();
+    let mut cache_hits = 0;
+    let mut runs = 0;
     for step in steps {
-        let before = manifest(&work)?;
-        match &step.instruction {
+        let text = format!("{:?}", step.instruction);
+        // Config steps change no files, so they have no key. COPY and RUN do: a RUN's key
+        // includes the environment it will see.
+        let extra = match &step.instruction {
             Instruction::From(_) => return Err(BuildError::MissingFrom),
             Instruction::Env(pairs) => {
                 for (k, v) in pairs {
                     config.env.retain(|e| !e.starts_with(&format!("{k}=")));
                     config.env.push(format!("{k}={v}"));
                 }
+                None
             }
-            Instruction::Cmd(form) => config.cmd = form_args(form),
-            Instruction::Entrypoint(form) => config.entrypoint = form_args(form),
-            Instruction::Copy { sources, dest } => {
-                let dest_dir = work.join(dest.trim_start_matches('/'));
-                fs::create_dir_all(&dest_dir).map_err(|e| io_err("create", &dest_dir, e))?;
-                for src in sources {
-                    let from = context.join(src);
-                    if !from.exists() {
-                        return Err(BuildError::MissingSource {
-                            line: step.line,
-                            path: src.clone(),
-                        });
+            Instruction::Cmd(form) => {
+                config.cmd = form_args(form);
+                None
+            }
+            Instruction::Entrypoint(form) => {
+                config.entrypoint = form_args(form);
+                None
+            }
+            Instruction::Copy { sources, .. } => Some(sources_digest(context, sources, step.line)?),
+            Instruction::Run(_) => Some(digest_of(&config.env.join("\n"))),
+        };
+        let Some(extra) = extra else { continue };
+
+        let key = step_key(&chain, &text, &extra);
+        chain = key;
+        match replay(&cache, &key, store, &work)? {
+            Replay::Hit(layer) => {
+                cache_hits += 1;
+                layers.extend(layer);
+            }
+            Replay::Miss => {
+                let before = manifest(&work)?;
+                match &step.instruction {
+                    Instruction::Copy { sources, dest } => {
+                        copy_sources(&work, context, sources, dest, step.line)?;
                     }
-                    let name = from.file_name().map(PathBuf::from).unwrap_or_default();
-                    let to = dest_dir.join(&name);
-                    if from.is_dir() {
-                        copy_tree(&from, &to)?;
-                    } else {
-                        fs::copy(&from, &to).map_err(|e| io_err("copy", &from, e))?;
+                    Instruction::Run(form) => {
+                        run_step(&work, state, form, &config.env, step.line, shim)?;
+                        runs += 1;
                     }
+                    _ => unreachable!("only COPY and RUN steps have a key"),
                 }
+                let after = manifest(&work)?;
+                let layer = commit(store, &before, &after, &work)?;
+                let entry = match &layer {
+                    Some(l) => CacheEntry::Layer(l.digest),
+                    None => CacheEntry::NoChange,
+                };
+                cache
+                    .put(&key, &entry)
+                    .map_err(|e| io_err("cache", &cache_dir, e))?;
+                layers.extend(layer);
             }
-            Instruction::Run(form) => {
-                run_step(&work, state, form, &config.env, step.line, shim)?;
-            }
-        }
-        let after = manifest(&work)?;
-        if let Some(layer) = commit(store, &before, &after, &work)? {
-            layers.push(layer);
         }
     }
+
+    let (config_digest, manifest_digest) = assemble(store, &config, &layers)?;
     let _ = fs::remove_dir_all(&work);
     Ok(BuildOutput {
         base_digest,
         layers,
         config,
+        config_digest,
+        manifest_digest,
+        cache_hits,
+        runs,
     })
 }
 
