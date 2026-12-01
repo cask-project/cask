@@ -12,7 +12,12 @@ fn base_rootfs(dir: &Path) -> PathBuf {
     let root = dir.join("base");
     fs::create_dir_all(root.join("usr")).unwrap();
     fs::create_dir_all(root.join("etc")).unwrap();
-    for name in ["bin", "lib"] {
+    // The dynamic loader lives under /lib64 on x86_64, so link it when the host has it.
+    let mut names = vec!["bin", "lib"];
+    if fs::symlink_metadata("/lib64").is_ok() {
+        names.push("lib64");
+    }
+    for name in names {
         std::os::unix::fs::symlink(format!("usr/{name}"), root.join(name)).unwrap();
     }
     root
