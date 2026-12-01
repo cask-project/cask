@@ -3,5 +3,7 @@
 //! (whitepaper section 4.4).
 
 pub mod blob;
+pub mod manifest;
 
 pub use blob::{BlobError, BlobStore};
+pub use manifest::{ArtifactKind, ManifestError};

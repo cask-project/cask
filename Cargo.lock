@@ -75,6 +75,8 @@ name = "cask-content"
 version = "0.1.0"
 dependencies = [
  "cask-core",
+ "oci-spec",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
