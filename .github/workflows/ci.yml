@@ -37,3 +37,12 @@ jobs:
         run: cargo build --workspace --locked
       - name: Test
         run: cargo test --workspace --locked
+      - name: cgroup writes as root (Linux runners)
+        if: runner.os == 'Linux'
+        run: |
+          # cgroup writes need root or a delegated hierarchy. The GitHub runners
+          # do not delegate one, so run the cgroup test as root against the
+          # cgroup root. Its child cgroup is removed when it finishes.
+          cargo test -p cask-runtime --test cgroups --locked --no-run
+          bin=$(find target/debug/deps -maxdepth 1 -name 'cgroups-*' -type f -perm -u+x | head -n 1)
+          sudo -E env CASK_CGROUP_TEST=1 CASK_CGROUP_PARENT=/sys/fs/cgroup "$bin"

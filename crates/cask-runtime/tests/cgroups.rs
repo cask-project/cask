@@ -5,6 +5,9 @@
 //! - the limit files hold the values that were written;
 //! - the pids limit stops new processes from being spawned;
 //! - the cgroup is removed once the process has moved out.
+//!
+//! Writing cgroups needs root or a delegated hierarchy, so the test runs only when
+//! `CASK_CGROUP_TEST=1` is set. `CASK_CGROUP_PARENT` picks the parent cgroup.
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -12,12 +15,24 @@ fn main() {
     use std::fs;
     use std::process::Command;
 
+    if std::env::var("CASK_CGROUP_TEST").as_deref() != Ok("1") {
+        println!(
+            "cgroups: skipped (set CASK_CGROUP_TEST=1 and run as root to exercise cgroup writes)"
+        );
+        return;
+    }
+
     let limits = CgroupLimits {
         memory_max: Some(64 * 1024 * 1024),
         cpu_max: Some((50_000, 100_000)),
         pids_max: Some(4),
     };
-    let parent = current_cgroup_dir().expect("current cgroup");
+    // CI runs this as root against the cgroup root. Otherwise use the caller's own
+    // cgroup, which needs a delegated hierarchy.
+    let parent = match std::env::var("CASK_CGROUP_PARENT") {
+        Ok(p) => std::path::PathBuf::from(p),
+        Err(_) => current_cgroup_dir().expect("current cgroup"),
+    };
     let name = format!("cask-test-{}", std::process::id());
     let cg = Cgroup::create(&parent, &name, &limits).expect("create cgroup");
     let me = std::process::id();

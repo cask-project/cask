@@ -94,12 +94,24 @@ impl Cgroup {
             return Err(CgroupError::NotV2(PathBuf::from(CGROUP_ROOT)));
         }
 
+        // Enable only the controllers that are not already on. A parent that
+        // already has them on may hold this process, and rewriting its
+        // subtree_control would fail with EBUSY.
         let subtree = parent.join("cgroup.subtree_control");
-        io(
-            "enable controllers",
-            &subtree,
-            fs::write(&subtree, "+memory +cpu +pids"),
-        )?;
+        let enabled = io("read", &subtree, fs::read_to_string(&subtree))?;
+        let enabled: Vec<&str> = enabled.split_whitespace().collect();
+        let missing: Vec<String> = ["memory", "cpu", "pids"]
+            .iter()
+            .filter(|c| !enabled.contains(c))
+            .map(|c| format!("+{c}"))
+            .collect();
+        if !missing.is_empty() {
+            io(
+                "enable controllers",
+                &subtree,
+                fs::write(&subtree, missing.join(" ")),
+            )?;
+        }
 
         let path = parent.join(name);
         io("create cgroup", &path, fs::create_dir(&path))?;
