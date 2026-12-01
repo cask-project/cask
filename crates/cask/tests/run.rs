@@ -141,3 +141,77 @@ fn detach_prints_an_id_and_wait_returns_the_exit_code() {
     let log = fs::read_to_string(root.join(&id).join("stdout.log")).unwrap();
     assert!(log.contains("detached-out"), "log: {log}");
 }
+
+/// Builds a bundle like `make_bundle`, with cgroup limits in `linux.resources`.
+fn make_limited_bundle(dir: &Path, args: &[&str], memory: u64, pids: u64) -> PathBuf {
+    let bundle = make_bundle(dir, args);
+    let path = bundle.join("config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    config["linux"]["resources"] = serde_json::json!({
+        "memory": { "limit": memory },
+        "pids": { "limit": pids }
+    });
+    fs::write(&path, config.to_string()).unwrap();
+    bundle
+}
+
+/// Needs root or a delegated cgroup, so it runs only when CASK_CGROUP_TEST=1 is set.
+/// CI runs it as root against /sys/fs/cgroup.
+#[test]
+fn cgroup_limits_are_applied_during_run() {
+    if std::env::var("CASK_CGROUP_TEST").as_deref() != Ok("1") {
+        println!("skipped: set CASK_CGROUP_TEST=1 and run as root to exercise cgroup writes");
+        return;
+    }
+    let parent = std::env::var("CASK_CGROUP_PARENT").expect("CASK_CGROUP_PARENT must be set");
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().join("state");
+    let bundle = make_limited_bundle(
+        &work.path().join("b"),
+        &["sh", "-c", "sleep 30"],
+        64 * 1024 * 1024,
+        8,
+    );
+
+    let out = cask(
+        &root,
+        &["run", "--detach", "--bundle", bundle.to_str().unwrap()],
+    );
+    assert!(
+        out.status.success(),
+        "detach failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+
+    let cgroup = Path::new(&parent).join(format!("cask-{id}"));
+    assert_eq!(
+        fs::read_to_string(cgroup.join("memory.max"))
+            .unwrap()
+            .trim(),
+        "67108864"
+    );
+    assert_eq!(
+        fs::read_to_string(cgroup.join("pids.max")).unwrap().trim(),
+        "8"
+    );
+
+    // Stop the container, then the shim removes the cgroup.
+    let record = cask_runtime::state::read(&root, &id).unwrap();
+    let pid = record.container_pid.expect("container pid");
+    let killed = Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while cgroup.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cgroup {} was not removed",
+            cgroup.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
