@@ -43,8 +43,12 @@ fn main() {
         return;
     }
 
+    // Read the host IDs before unsharing. Inside the new namespace, getuid() and
+    // getgid() report the unmapped overflow IDs.
+    let host_uid = getuid().as_raw();
+    let host_gid = getgid().as_raw();
     unshare_namespaces(&[User]).expect("unshare user namespace");
-    map_rootless_ids(getuid().as_raw(), getgid().as_raw()).expect("map ids");
+    map_rootless_ids(host_uid, host_gid).expect("map ids");
 
     let exe = env::current_exe().expect("current exe");
     let out = Command::new(&exe)

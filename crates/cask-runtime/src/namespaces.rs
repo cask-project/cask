@@ -123,8 +123,10 @@ mod linux {
 
     /// Maps uid 0 and gid 0 inside a new user namespace to the given host IDs.
     ///
-    /// Call this after unsharing `User`. `setgroups` is denied first, as the kernel
-    /// requires for unprivileged gid maps.
+    /// Call this after unsharing `User`, and pass the IDs the process had before the
+    /// unshare. Inside the new namespace, `getuid()` and `getgid()` return the
+    /// unmapped overflow IDs. `setgroups` is denied first, as the kernel requires for
+    /// unprivileged gid maps.
     pub fn map_rootless_ids(host_uid: u32, host_gid: u32) -> Result<(), NamespaceError> {
         write_proc("setgroups", "deny\n")?;
         write_proc("uid_map", &format!("0 {host_uid} 1\n"))?;
