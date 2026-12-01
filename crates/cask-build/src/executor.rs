@@ -44,12 +44,14 @@ pub struct BuildOutput {
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
     /// A RUN step exited non-zero, so the build stopped there.
-    #[error("line {line}: RUN exited with status {code}")]
+    #[error("line {line}: RUN exited with status {code}{}", if detail.is_empty() { String::new() } else { format!(": {detail}") })]
     RunFailed {
         /// The failing instruction's line.
         line: usize,
         /// The exit status.
         code: i32,
+        /// The container's stderr and shim log, for diagnosis.
+        detail: String,
     },
     /// A COPY source does not exist in the build context.
     #[error("line {line}: COPY source {path} is not in the build context")]
@@ -410,15 +412,26 @@ fn run_step(
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let _ = rt.delete(&id);
     let code = record
         .exit_code
         .or(record.exit_signal.map(|s| 128 + s))
         .unwrap_or(1);
     if code == 0 {
+        let _ = rt.delete(&id);
         Ok(())
     } else {
-        Err(BuildError::RunFailed { line, code })
+        // Keep the container's output before it is deleted, for the error message.
+        let root = state.join("containers");
+        let read = |p: PathBuf| fs::read_to_string(p).unwrap_or_default();
+        let stderr = read(rstate::log_path(&root, &id, "stderr"));
+        let shim = read(rstate::log_path(&root, &id, "shim"));
+        let _ = rt.delete(&id);
+        let detail: String = format!("{} {}", stderr.trim(), shim.trim())
+            .trim()
+            .chars()
+            .take(1500)
+            .collect();
+        Err(BuildError::RunFailed { line, code, detail })
     }
 }
 

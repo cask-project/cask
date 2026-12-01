@@ -98,7 +98,14 @@ fn a_failing_run_stops_the_build_and_keeps_earlier_layers() {
     let steps = parse("FROM base\nCOPY a /a\nRUN exit 3\nCOPY a /after\n").unwrap();
     let err = build(&steps, &base, &context, &store, &state, &shim()).unwrap_err();
     assert!(
-        matches!(err, BuildError::RunFailed { line: 3, code: 3 }),
+        matches!(
+            err,
+            BuildError::RunFailed {
+                line: 3,
+                code: 3,
+                ..
+            }
+        ),
         "{err:?}"
     );
     let blobs = fs::read_dir(work.path().join("blobs/sha256"))
