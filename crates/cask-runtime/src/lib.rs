@@ -5,6 +5,7 @@ pub mod bundle;
 pub mod cgroups;
 pub mod namespaces;
 pub mod rootfs;
+pub mod seccomp_default;
 pub mod state;
 
 pub use bundle::{Bundle, BundleError};

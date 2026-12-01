@@ -1,12 +1,12 @@
 //! Process setup before exec (whitepaper section 4.1, V1-5): identity, capability
-//! sets, `no_new_privs`, the baseline seccomp filter, then exec of the entrypoint.
+//! sets, `no_new_privs`, the default seccomp filter, then exec of the entrypoint.
 //!
 //! Linux only. `caps`, `seccompiler` and `nix` provide safe APIs, so this module
 //! has no `unsafe`.
 //!
-//! The baseline seccomp filter is a deny list, not the full OCI default allowlist
-//! (whitepaper section 11). It returns EPERM for the syscalls in
-//! [`BASELINE_DENIED_SYSCALLS`], and allows everything else.
+//! The default seccomp filter is an allowlist (whitepaper section 11). Syscalls not on
+//! it return EPERM. The list is reconstructed from the OCI/moby default profile, and is
+//! in `seccomp_default`. `clone` is allowed only without namespace flags.
 
 use std::collections::{BTreeMap, HashSet};
 use std::os::unix::process::CommandExt;
@@ -16,22 +16,10 @@ use std::str::FromStr;
 use caps::{CapSet, Capability, CapsHashSet};
 use nix::unistd::{Gid, Uid, chdir, getgid, getuid, setgid, setuid};
 use oci_spec::runtime::{LinuxCapabilities, Process};
-use seccompiler::{SeccompAction, SeccompFilter, SeccompRule, TargetArch, apply_filter};
-
-/// Syscalls that the baseline profile denies with EPERM.
-///
-/// They are privileged calls, or calls with a history of kernel exploits.
-pub const BASELINE_DENIED_SYSCALLS: [i64; 9] = [
-    libc::SYS_kexec_load,
-    libc::SYS_kexec_file_load,
-    libc::SYS_init_module,
-    libc::SYS_finit_module,
-    libc::SYS_delete_module,
-    libc::SYS_reboot,
-    libc::SYS_swapon,
-    libc::SYS_swapoff,
-    libc::SYS_personality,
-];
+use seccompiler::{
+    SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter, SeccompRule,
+    TargetArch, apply_filter,
+};
 
 /// Errors from process setup.
 #[derive(Debug, thiserror::Error)]
@@ -51,8 +39,8 @@ pub enum ProcessError {
     /// `process.args` is empty.
     #[error("process.args must contain at least one entry")]
     NoArgs,
-    /// The architecture has no baseline seccomp profile.
-    #[error("no baseline seccomp profile for architecture {0}")]
+    /// The architecture has no default seccomp profile.
+    #[error("no default seccomp profile for architecture {0}")]
     UnsupportedArch(&'static str),
     /// Building or loading the seccomp filter failed.
     #[error("seccomp: {0}")]
@@ -178,26 +166,49 @@ pub fn set_no_new_privs() -> Result<(), ProcessError> {
     nix::sys::prctl::set_no_new_privs().map_err(|e| sys("set no_new_privs", e))
 }
 
-/// Installs the baseline seccomp filter, which denies [`BASELINE_DENIED_SYSCALLS`]
-/// with EPERM and allows everything else.
-pub fn apply_baseline_seccomp() -> Result<(), ProcessError> {
-    let arch = if cfg!(target_arch = "x86_64") {
-        TargetArch::x86_64
+/// Namespace flags that `clone` may not set: a container process cannot create namespaces.
+const CLONE_NAMESPACE_FLAGS: u64 = (libc::CLONE_NEWNS
+    | libc::CLONE_NEWUTS
+    | libc::CLONE_NEWIPC
+    | libc::CLONE_NEWUSER
+    | libc::CLONE_NEWPID
+    | libc::CLONE_NEWNET
+    | libc::CLONE_NEWCGROUP) as u64;
+
+/// Installs the default seccomp filter (whitepaper section 11): an allowlist, with
+/// EPERM for every syscall not on it. `clone` is allowed only without namespace flags.
+pub fn apply_default_seccomp() -> Result<(), ProcessError> {
+    let (allowed, arch) = if cfg!(target_arch = "x86_64") {
+        (crate::seccomp_default::X86_64_ALLOWED, TargetArch::x86_64)
     } else if cfg!(target_arch = "aarch64") {
-        TargetArch::aarch64
+        (crate::seccomp_default::AARCH64_ALLOWED, TargetArch::aarch64)
     } else {
         return Err(ProcessError::UnsupportedArch(std::env::consts::ARCH));
     };
 
     // An empty rule chain matches the syscall for any arguments.
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-    for nr in BASELINE_DENIED_SYSCALLS {
-        rules.insert(nr, Vec::new());
+    for (name, nr) in allowed {
+        if *name != "clone" {
+            rules.insert(*nr, Vec::new());
+        }
     }
+
+    let no_namespaces = SeccompCondition::new(
+        0,
+        SeccompCmpArgLen::Qword,
+        SeccompCmpOp::MaskedEq(CLONE_NAMESPACE_FLAGS),
+        0,
+    )
+    .map_err(|e| ProcessError::Seccomp(e.to_string()))?;
+    let clone_rule =
+        SeccompRule::new(vec![no_namespaces]).map_err(|e| ProcessError::Seccomp(e.to_string()))?;
+    rules.insert(libc::SYS_clone, vec![clone_rule]);
+
     let filter = SeccompFilter::new(
         rules,
-        SeccompAction::Allow,
         SeccompAction::Errno(libc::EPERM as u32),
+        SeccompAction::Allow,
         arch,
     )
     .map_err(|e| ProcessError::Seccomp(e.to_string()))?;
@@ -221,7 +232,7 @@ pub fn set_identity(process: &Process) -> Result<(), ProcessError> {
 }
 
 /// Applies every setting that must happen before exec, in order: identity,
-/// capabilities, `no_new_privs`, then the baseline seccomp filter.
+/// capabilities, `no_new_privs`, then the default seccomp filter.
 pub fn prepare(process: &Process) -> Result<(), ProcessError> {
     set_identity(process)?;
     match process.capabilities() {
@@ -229,7 +240,7 @@ pub fn prepare(process: &Process) -> Result<(), ProcessError> {
         None => apply_default_capabilities()?,
     }
     set_no_new_privs()?;
-    apply_baseline_seccomp()
+    apply_default_seccomp()
 }
 
 /// Changes to the bundle's cwd, sets the environment, and execs the entrypoint.

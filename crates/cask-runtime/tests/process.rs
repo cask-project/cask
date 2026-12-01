@@ -6,8 +6,9 @@
 //! prints its `/proc/self/status` fields. The parent checks CapEff, CapBnd,
 //! NoNewPrivs and Seccomp.
 //!
-//! The `--seccomp-probe` child checks the baseline filter: a `personality` query
-//! succeeds before the filter is installed and returns EPERM after.
+//! The `--seccomp-probe` child checks the default filter: `unshare(0)` succeeds
+//! before the filter is installed and returns EPERM after. `unshare` is not on the
+//! allowlist.
 
 #[cfg(target_os = "linux")]
 const PROCESS_JSON: &str = r#"{
@@ -172,10 +173,10 @@ fn exec_child_default() {
 
 #[cfg(target_os = "linux")]
 fn seccomp_probe() {
-    use cask_runtime::process::apply_baseline_seccomp;
+    use cask_runtime::process::apply_default_seccomp;
 
     let before = persona_query();
-    apply_baseline_seccomp().expect("apply baseline seccomp");
+    apply_default_seccomp().expect("apply default seccomp");
     let after = persona_query();
 
     let before_ok = before.is_ok();
@@ -187,14 +188,14 @@ fn seccomp_probe() {
     );
 }
 
-/// Queries the current persona with `personality(0xffffffff)`, which changes nothing.
+/// Calls `unshare(0)`, which changes nothing: it succeeds unless seccomp denies it.
 /// Raw syscall: the only `unsafe` in this test, allowed here because the test checks a
 /// seccomp filter that no safe wrapper exposes.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn persona_query() -> std::io::Result<libc::c_long> {
-    // SAFETY: personality with 0xffffffff only reads the current persona. It does not change it.
-    let r = unsafe { libc::syscall(libc::SYS_personality, 0xffff_ffff as libc::c_long) };
+    // SAFETY: unshare with no flags changes no namespace. It only tests whether the call is allowed.
+    let r = unsafe { libc::syscall(libc::SYS_unshare, 0 as libc::c_long) };
     if r < 0 {
         Err(std::io::Error::last_os_error())
     } else {
