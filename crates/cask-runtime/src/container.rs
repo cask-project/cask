@@ -121,6 +121,14 @@ impl Runtime {
         })
     }
 
+    /// A runtime that stores state under `root` and starts the shim at `shim`.
+    pub fn with_shim(root: impl Into<PathBuf>, shim: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            shim: shim.into(),
+        }
+    }
+
     /// The state root directory.
     pub fn root(&self) -> &Path {
         &self.root

@@ -82,7 +82,13 @@ dependencies = [
 name = "cask-build"
 version = "0.1.0"
 dependencies = [
+ "cask-content",
+ "cask-core",
+ "cask-runtime",
  "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
  "thiserror",
 ]
 
