@@ -25,6 +25,21 @@ const PROCESS_JSON: &str = r#"{
     }
 }"#;
 
+/// The same process with no `capabilities`, so the OCI default set applies.
+#[cfg(target_os = "linux")]
+const PROCESS_JSON_DEFAULT_CAPS: &str = r#"{
+    "terminal": false,
+    "user": { "uid": 0, "gid": 0 },
+    "args": ["sh", "-c", "grep -E '^(CapEff|CapBnd):' /proc/self/status"],
+    "env": ["PATH=/usr/bin:/bin"],
+    "cwd": "/"
+}"#;
+
+/// OCI default capability set, as a bit mask: the 14 capabilities listed in
+/// `cask_runtime::process::DEFAULT_CAPABILITIES`.
+#[cfg(target_os = "linux")]
+const DEFAULT_CAP_MASK: &str = "00000000a80425fb";
+
 #[cfg(target_os = "linux")]
 fn main() {
     use cask_runtime::NamespaceKind::User;
@@ -36,6 +51,10 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--exec-child") {
         exec_child();
+        return;
+    }
+    if args.iter().any(|a| a == "--exec-child-default") {
+        exec_child_default();
         return;
     }
     if args.iter().any(|a| a == "--seccomp-probe") {
@@ -84,6 +103,37 @@ fn main() {
     assert_eq!(field("NoNewPrivs"), "1", "no_new_privs must be set");
     assert_eq!(field("Seccomp"), "2", "a seccomp filter must be installed");
 
+    // A bundle with no `capabilities` gets the OCI default set.
+    let out = Command::new(&exe)
+        .arg("--exec-child-default")
+        .output()
+        .expect("spawn default-caps child");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        out.status.success(),
+        "default-caps child failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    let default_field = |name: &str| -> String {
+        stdout
+            .lines()
+            .find_map(|l| {
+                let mut it = l.split_whitespace();
+                (it.next()? == format!("{name}:")).then(|| it.next().unwrap_or("").to_owned())
+            })
+            .unwrap_or_else(|| panic!("{name} missing from default-caps output: {stdout}"))
+    };
+    assert_eq!(
+        default_field("CapEff"),
+        DEFAULT_CAP_MASK,
+        "effective set must be the OCI default"
+    );
+    assert_eq!(
+        default_field("CapBnd"),
+        DEFAULT_CAP_MASK,
+        "bounding set must be the OCI default"
+    );
+
     let out = Command::new(&exe)
         .arg("--seccomp-probe")
         .output()
@@ -104,6 +154,17 @@ fn exec_child() {
 
     let process: oci_spec::runtime::Process =
         serde_json::from_str(PROCESS_JSON).expect("parse process json");
+    let err = prepare_and_exec(&process);
+    eprintln!("exec child: {err}");
+    std::process::exit(1);
+}
+
+#[cfg(target_os = "linux")]
+fn exec_child_default() {
+    use cask_runtime::process::prepare_and_exec;
+
+    let process: oci_spec::runtime::Process =
+        serde_json::from_str(PROCESS_JSON_DEFAULT_CAPS).expect("parse default-caps json");
     let err = prepare_and_exec(&process);
     eprintln!("exec child: {err}");
     std::process::exit(1);
