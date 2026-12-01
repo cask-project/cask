@@ -28,3 +28,8 @@ harness = false
 
 [lints]
 workspace = true
+
+[[test]]
+name = "cgroups"
+path = "tests/cgroups.rs"
+harness = false
