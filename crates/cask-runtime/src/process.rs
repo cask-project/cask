@@ -175,8 +175,14 @@ const CLONE_NAMESPACE_FLAGS: u64 = (libc::CLONE_NEWNS
     | libc::CLONE_NEWNET
     | libc::CLONE_NEWCGROUP) as u64;
 
-/// Installs the default seccomp filter (whitepaper section 11): an allowlist, with
-/// EPERM for every syscall not on it. `clone` is allowed only without namespace flags.
+/// Installs the default seccomp filter, from the moby default profile (whitepaper
+/// section 11). Two filters are stacked:
+/// - `clone3` returns ENOSYS, so glibc falls back to `clone`, as the OCI profile does.
+/// - An allowlist with EPERM for everything else. `clone` is allowed only without
+///   namespace flags. `personality` and `socket` are allowed for the listed arguments.
+///
+/// Capability-gated entries (mount, bpf, ptrace and the rest) are not allowed, because
+/// containers do not get those capabilities by default.
 pub fn apply_default_seccomp() -> Result<(), ProcessError> {
     let (allowed, arch) = if cfg!(target_arch = "x86_64") {
         (crate::seccomp_default::X86_64_ALLOWED, TargetArch::x86_64)
@@ -186,32 +192,75 @@ pub fn apply_default_seccomp() -> Result<(), ProcessError> {
         return Err(ProcessError::UnsupportedArch(std::env::consts::ARCH));
     };
 
-    // An empty rule chain matches the syscall for any arguments.
+    // Filter 1: clone3 returns ENOSYS. Filter 2 also allows clone3, so the kernel
+    // applies ENOSYS and never EPERM to it.
+    let mut nosys: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    nosys.insert(libc::SYS_clone3, Vec::new());
+    install_filter(
+        nosys,
+        SeccompAction::Errno(libc::ENOSYS as u32),
+        SeccompAction::Allow,
+        arch,
+    )?;
+
+    // An empty rule chain allows the syscall for any arguments.
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-    for (name, nr) in allowed {
-        if *name != "clone" {
-            rules.insert(*nr, Vec::new());
-        }
+    for (_, nr) in allowed {
+        rules.insert(*nr, Vec::new());
     }
+    rules.insert(libc::SYS_clone3, Vec::new());
+    rules.insert(
+        libc::SYS_clone,
+        vec![one_arg_rule(
+            SeccompCmpOp::MaskedEq(CLONE_NAMESPACE_FLAGS),
+            0,
+        )?],
+    );
+    rules.insert(
+        libc::SYS_personality,
+        eq_rules(&[0x0, 0x0008, 0x20000, 0x20008, 0xffff_ffff])?,
+    );
+    rules.insert(libc::SYS_socketpair, eq_rules(&[1, 30])?);
+    // socket: domains below 3 (AF_UNIX and the like), and the listed higher domains.
+    let mut socket = vec![one_arg_rule(SeccompCmpOp::Lt, 3)?];
+    socket.extend(eq_rules(&[
+        7, 8, 9, 10, 13, 14, 15, 16, 17, 18, 21, 22, 24, 26, 27, 28, 29, 30, 31, 32, 33, 35, 36,
+        39, 41, 42, 43, 44, 45,
+    ])?);
+    rules.insert(libc::SYS_socket, socket);
 
-    let no_namespaces = SeccompCondition::new(
-        0,
-        SeccompCmpArgLen::Qword,
-        SeccompCmpOp::MaskedEq(CLONE_NAMESPACE_FLAGS),
-        0,
-    )
-    .map_err(|e| ProcessError::Seccomp(e.to_string()))?;
-    let clone_rule =
-        SeccompRule::new(vec![no_namespaces]).map_err(|e| ProcessError::Seccomp(e.to_string()))?;
-    rules.insert(libc::SYS_clone, vec![clone_rule]);
-
-    let filter = SeccompFilter::new(
+    install_filter(
         rules,
         SeccompAction::Errno(libc::EPERM as u32),
         SeccompAction::Allow,
         arch,
     )
-    .map_err(|e| ProcessError::Seccomp(e.to_string()))?;
+}
+
+/// One rule per value, each comparing argument 0 for equality.
+fn eq_rules(values: &[u64]) -> Result<Vec<SeccompRule>, ProcessError> {
+    values
+        .iter()
+        .map(|v| one_arg_rule(SeccompCmpOp::Eq, *v))
+        .collect()
+}
+
+/// A rule that compares argument 0 with `op` against `value`.
+fn one_arg_rule(op: SeccompCmpOp, value: u64) -> Result<SeccompRule, ProcessError> {
+    let cond = SeccompCondition::new(0, SeccompCmpArgLen::Qword, op, value)
+        .map_err(|e| ProcessError::Seccomp(e.to_string()))?;
+    SeccompRule::new(vec![cond]).map_err(|e| ProcessError::Seccomp(e.to_string()))
+}
+
+/// Builds one seccomp filter from `rules` and installs it.
+fn install_filter(
+    rules: BTreeMap<i64, Vec<SeccompRule>>,
+    mismatch: SeccompAction,
+    matched: SeccompAction,
+    arch: TargetArch,
+) -> Result<(), ProcessError> {
+    let filter = SeccompFilter::new(rules, mismatch, matched, arch)
+        .map_err(|e| ProcessError::Seccomp(e.to_string()))?;
     let program: seccompiler::BpfProgram = filter
         .try_into()
         .map_err(|e: seccompiler::BackendError| ProcessError::Seccomp(e.to_string()))?;
