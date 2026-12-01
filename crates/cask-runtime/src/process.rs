@@ -112,10 +112,14 @@ pub fn set_capabilities(caps: &LinuxCapabilities) -> Result<(), ProcessError> {
             caps::drop(None, CapSet::Bounding, cap).map_err(|e| caps_err("drop bounding", e))?;
         }
     }
-    let permitted = to_caps(caps.permitted())?;
-    caps::set(None, CapSet::Permitted, &permitted).map_err(|e| caps_err("set permitted", e))?;
+    // capset writes all three sets at once and requires effective to be a subset
+    // of permitted. The caps crate keeps the other sets unchanged, so set
+    // effective before permitted: shrinking permitted first would leave the
+    // old, larger effective set outside it.
     let effective = to_caps(caps.effective())?;
     caps::set(None, CapSet::Effective, &effective).map_err(|e| caps_err("set effective", e))?;
+    let permitted = to_caps(caps.permitted())?;
+    caps::set(None, CapSet::Permitted, &permitted).map_err(|e| caps_err("set permitted", e))?;
     let inheritable = to_caps(caps.inheritable())?;
     caps::set(None, CapSet::Inheritable, &inheritable)
         .map_err(|e| caps_err("set inheritable", e))?;
