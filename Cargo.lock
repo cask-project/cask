@@ -67,6 +67,7 @@ dependencies = [
  "cask-content",
  "cask-core",
  "cask-runtime",
+ "cask-snapshot",
  "serde_json",
  "tempfile",
 ]
@@ -107,6 +108,7 @@ dependencies = [
  "oci-spec",
  "serde_json",
  "sha2",
+ "tar",
  "tempfile",
  "thiserror",
  "ureq",

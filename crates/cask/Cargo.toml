@@ -11,6 +11,7 @@ cask-content = { path = "../cask-content" }
 cask-core = { path = "../cask-core" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+cask-snapshot = { path = "../cask-snapshot" }
 cask-runtime = { path = "../cask-runtime" }
 
 [dev-dependencies]
