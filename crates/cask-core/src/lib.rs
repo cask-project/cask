@@ -6,6 +6,7 @@
 mod digest;
 mod error;
 mod id;
+pub mod kernel;
 mod state;
 
 pub use digest::{DigestError, Sha256Digest};
