@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/cask-core",
+    "crates/cask-api",
+    "crates/cask-runtime",
+    "crates/cask-shim",
+    "crates/cask-manager",
+    "crates/cask-build",
+    "crates/cask-content",
+    "crates/cask-snapshot",
+    "crates/cask-net",
+    "crates/cask-policy",
+    "crates/cask-observe",
+    "crates/cask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
