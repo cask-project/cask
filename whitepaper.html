@@ -100,7 +100,7 @@
   <div class="eyebrow">Whitepaper · Draft 5</div>
   <h1>cask</h1>
   <p class="subtitle">A container-native stack written in Rust: the components, their responsibilities, and how they fit together.</p>
-  <div class="meta"><span>Status: draft for discussion</span><span>Platform: Linux first</span><span>Language: Rust (stable)</span></div>
+  <div class="meta"><span>Status: draft for discussion</span><span>Platform: Linux first; macOS host via per-container VMs (Version 1.5)</span><span>Language: Rust (stable)</span></div>
 </header>
 
 <div class="toc">
@@ -135,11 +135,12 @@
   <li><strong>Survivable daemon.</strong> Restarting or crashing the manager must not kill running containers.</li>
   <li><strong>Secure by default.</strong> Rootless operation, a default seccomp profile, dropped capabilities, and no privileged mode unless explicitly requested.</li>
   <li><strong>Observable.</strong> Structured logs, metrics, and traces are first-class, not added later.</li>
+  <li><strong>Two host platforms.</strong> Linux hosts isolate containers with namespaces and cgroups. macOS hosts run each Linux container in its own lightweight VM (Version 1.5), so the same CLI and bundles work on both.</li>
 </ul>
 <h3>Non-goals</h3>
 <ul>
   <li>Multi-node orchestration and scheduling. This is a future layer that sits above the manager, planned as Version 9.</li>
-  <li>Windows and macOS container support. Linux is the only target on the roadmap.</li>
+  <li>Windows container support. macOS is a host platform only: containers are still Linux, and on macOS each one runs in its own lightweight VM (Version 1.5). Linux is the only container target on the roadmap.</li>
   <li>Building a new image format. We consume OCI images and do not extend them.</li>
 </ul>
 
@@ -232,7 +233,7 @@
   <p><strong>Owns.</strong> Namespace setup (user, pid, mount, net, uts, ipc, cgroup), <code>pivot_root</code>, mounts, cgroups v2 limits, capability sets, <code>no_new_privs</code>, seccomp filters, and <code>exec</code> of the entrypoint.</p>
   <p><strong>Does not.</strong> Pull images, manage networks beyond joining a provided netns, or keep state between invocations. It is invoked, does its job, and exits (after handing the container process to the shim).</p>
   <p><strong>Candidate crates.</strong> <code>oci-spec</code> for config types, <code>rustix</code> or <code>nix</code> for syscalls, <code>caps</code> for capabilities, <code>seccompiler</code> or <code>libseccomp</code> for filters.</p>
-  <p><strong>Interface.</strong> A CLI compatible with the OCI runtime command contract (<code>create</code>, <code>start</code>, <code>state</code>, <code>kill</code>, <code>delete</code>) so existing tooling can drive it too. Internally, the Linux OCI backend and the WebAssembly backend (section 4.11) sit behind one backend interface.</p>
+  <p><strong>Interface.</strong> A CLI compatible with the OCI runtime command contract (<code>create</code>, <code>start</code>, <code>state</code>, <code>kill</code>, <code>delete</code>) so existing tooling can drive it too. Internally, the Linux OCI backend and the WebAssembly backend (section 4.11) sit behind one backend interface. The macOS host backend (Version 1.5) implements the same interface, with a per-container VM in place of namespaces and cgroups.</p>
 </div>
 
 <div class="component" id="cask-shim">
@@ -430,6 +431,13 @@
   <li>cask-shim keeps it alive and records its exit code.</li>
   <li>cask CLI can run a bundle directly for testing.</li>
 </ul>
+<h3>Version 1.5 — macOS host, one VM per container</h3>
+<ul>
+  <li>The cask CLI and shim run natively on macOS. Each container starts in its own lightweight Linux VM, using Apple's Virtualization framework, in the same way Apple's <code>container</code> tool does.</li>
+  <li>The VM backend implements the runtime backend interface (section 4.1). Its lifecycle matches the Linux backend. A small per-container VM monitor process owns the VM handle, because the process that creates a VM must keep it alive. The shim supervises the monitor, so a shim crash leaves the VM running, as it leaves a container running on Linux.</li>
+  <li>Bundles only. Images and overlayfs arrive in Version 2, and the VM rootfs for an image is handled there.</li>
+  <li>Outbound networking and port forwarding through the VM's NAT. Embedded DNS and named networks arrive in Version 4.</li>
+</ul>
 <h3>Version 2 — Images and rootfs</h3>
 <ul>
   <li>cask-content pulls and verifies OCI images. cask-snapshot mounts them with overlayfs.</li>
@@ -490,6 +498,10 @@
   <li><strong>Threat model (decided).</strong> The design defends against hostile images and against other local users on a shared host. Remote API clients authenticate with mutual TLS and are trusted once authenticated. Hostile remote tenants are out of scope.</li>
   <li><strong>Hardened default seccomp profile (decided).</strong> cask uses the OCI default seccomp profile. A stricter default is not shipped for now.</li>
   <li><strong>Registry credentials and secrets (decided).</strong> Registry credentials use the OS keyring where one is available. Container secrets are mounted as read-only files, never passed as environment variables.</li>
+  <li><strong>macOS VM stack (open).</strong> The macOS backend uses Apple's Virtualization framework, as Apple's <code>container</code> tool does. A per-container VM monitor process owns each VM handle, because the process that creates a VM must keep it alive. The shim supervises the monitor, so a shim crash does not stop the VM (section 11, shim crash behavior). The alternative is a third-party hypervisor.</li>
+  <li><strong>Guest kernel and init (open).</strong> Each VM needs a Linux kernel and a small init that starts the container process from its bundle. Apple's tool uses a Swift init called vminitd. Whether cask builds its own kernel config and init in Rust, or adopts an existing one, is still open. Either way the guest kernel must meet the 5.11 floor.</li>
+  <li><strong>VM rootfs transport (open).</strong> The rootfs can reach the guest as an ext4 block image built from the snapshot, or as a virtio-fs share. This is decided in Version 2, when images arrive.</li>
+  <li><strong>VM isolation (open).</strong> On macOS the VM is the isolation boundary, so namespaces, cgroups and the seccomp profile do not apply inside the guest. Whether the guest still applies the OCI default seccomp profile is still open.</li>
   <li><strong>Kernel floor (decided).</strong> The minimum supported Linux kernel is 5.11, which provides rootless overlayfs and cgroups v2.</li>
   <li><strong>Testing (decided, recommended option applied).</strong> Release gates include the OCI runtime conformance suite, fuzzing of the Containerfile, manifest, and layer-unpacking parsers, and a rootless and root-mode test matrix on each supported kernel.</li>
   <li><strong>Container log retention (decided).</strong> Container logs rotate at 10 MB, and the last 5 files are kept per container. Removing a container deletes its logs.</li>
