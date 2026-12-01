@@ -41,6 +41,12 @@ dependencies = [
 [[package]]
 name = "cask"
 version = "0.1.0"
+dependencies = [
+ "cask-core",
+ "cask-runtime",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "cask-api"

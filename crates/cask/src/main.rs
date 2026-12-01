@@ -1,5 +1,133 @@
 #![forbid(unsafe_code)]
+//! The `cask` command line (whitepaper section 4.8). Each subcommand is a thin
+//! translation into runtime calls.
+//!
+//! ```text
+//! cask run --bundle DIR [--detach]   run a bundle; print its output; exit with its exit code
+//! cask wait ID                       wait for a detached container; exit with its exit code
+//! ```
+//!
+//! The state root defaults to `$CASK_ROOT`, or `$HOME/.cask/runtime`.
+//! Exit codes: the container's exit code (128 + signal when killed by a signal),
+//! 1 on a cask error, 2 on usage errors.
 
-fn main() {
-    println!("cask {}", env!("CARGO_PKG_VERSION"));
+use std::process::ExitCode;
+
+#[cfg(target_os = "linux")]
+fn main() -> ExitCode {
+    use cask_core::ContainerId;
+    use cask_runtime::container::{Runtime, RuntimeBackend};
+    use cask_runtime::state::{self, Status};
+    use std::path::{Path, PathBuf};
+    use std::{env, fs, io::Write, thread, time::Duration};
+
+    fn usage() -> ExitCode {
+        eprintln!("usage: cask run --bundle DIR [--detach] | cask wait ID");
+        ExitCode::from(2)
+    }
+
+    /// Waits until the container has stopped, and returns its exit code.
+    fn wait_stopped(root: &Path, id: &str) -> Result<i32, String> {
+        loop {
+            let record = state::read(root, id).map_err(|e| format!("read state for {id}: {e}"))?;
+            if record.status == Status::Stopped {
+                return Ok(record
+                    .exit_code
+                    .or(record.exit_signal.map(|s| 128 + s))
+                    .unwrap_or(1));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Copies a container log to this process's stdout or stderr.
+    fn copy_log(root: &Path, id: &str, stream: &str) -> std::io::Result<()> {
+        let text = fs::read(state::log_path(root, id, stream)).unwrap_or_default();
+        if stream == "stderr" {
+            std::io::stderr().write_all(&text)
+        } else {
+            std::io::stdout().write_all(&text)
+        }
+    }
+
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut root: PathBuf = env::var_os("CASK_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join(".cask/runtime")
+        });
+    let mut rest: Vec<String> = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--root" {
+            match it.next() {
+                Some(r) => root = PathBuf::from(r),
+                None => return usage(),
+            }
+        } else {
+            rest.push(a);
+        }
+    }
+
+    let Some(verb) = rest.first().cloned() else {
+        return usage();
+    };
+    let tail = &rest[1..];
+
+    let outcome: Result<ExitCode, String> = match verb.as_str() {
+        "run" => (|| {
+            let bundle = tail
+                .iter()
+                .position(|a| a == "--bundle")
+                .and_then(|p| tail.get(p + 1))
+                .ok_or("run needs --bundle DIR")?;
+            let detach = tail.iter().any(|a| a == "--detach");
+            let id = ContainerId::new_random()
+                .map_err(|e| e.to_string())?
+                .to_string();
+            let rt = Runtime::new(&root).map_err(|e| e.to_string())?;
+            rt.create(&id, Path::new(bundle))
+                .map_err(|e| e.to_string())?;
+            rt.start(&id).map_err(|e| e.to_string())?;
+
+            if detach {
+                println!("{id}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let code = wait_stopped(&root, &id)?;
+            copy_log(&root, &id, "stdout").map_err(|e| e.to_string())?;
+            copy_log(&root, &id, "stderr").map_err(|e| e.to_string())?;
+            rt.delete(&id).map_err(|e| e.to_string())?;
+            Ok(exit_code(code))
+        })(),
+        "wait" => (|| {
+            let id = tail.first().ok_or("wait needs an ID")?;
+            let code = wait_stopped(&root, id)?;
+            Ok(exit_code(code))
+        })(),
+        _ => return usage(),
+    };
+
+    match outcome {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("cask: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Converts a container exit code to a process exit code.
+#[cfg(target_os = "linux")]
+fn exit_code(code: i32) -> ExitCode {
+    ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> ExitCode {
+    eprintln!("cask: running containers requires Linux");
+    ExitCode::FAILURE
 }
