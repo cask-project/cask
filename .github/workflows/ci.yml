@@ -56,4 +56,8 @@ jobs:
           bin=$(cargo test -p cask --test run --locked --no-run --message-format=json \
             | jq -r 'select(.reason == "compiler-artifact" and .target.name == "run" and .executable != null) | .executable')
           test -x "$bin"
-          sudo env CASK_CGROUP_TEST=1 CASK_CGROUP_PARENT=/sys/fs/cgroup "$bin" --exact cgroup_limits_are_applied_during_run
+          # Root maps to uid 0 in the container's user namespace, so the shim loses
+          # the owner rights the runner user has on its build directory. Run a copy
+          # of the shim from a world-readable location instead.
+          sudo install -m 0755 "$(dirname "$bin")/cask-shim" /usr/local/bin/cask-shim
+          sudo env CASK_SHIM=/usr/local/bin/cask-shim CASK_CGROUP_TEST=1 CASK_CGROUP_PARENT=/sys/fs/cgroup "$bin" --exact cgroup_limits_are_applied_during_run
