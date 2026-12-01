@@ -113,7 +113,7 @@ fn a_failing_run_stops_the_build_and_keeps_earlier_layers() {
         ),
         "{err:?}"
     );
-    let blobs = fs::read_dir(work.path().join("blobs/sha256"))
+    let blobs = fs::read_dir(work.path().join("blobs/blobs/sha256"))
         .unwrap()
         .count();
     assert!(
