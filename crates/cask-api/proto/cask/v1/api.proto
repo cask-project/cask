@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package cask.v1;
+
+// The typed contract between clients and the manager (whitepaper section 4.9).
+// Versioning rules are in crates/cask-api/README.md.
+service Api {
+  rpc Version(VersionRequest) returns (VersionResponse);
+  rpc Ping(PingRequest) returns (PingResponse);
+}
+
+message VersionRequest {}
+
+message VersionResponse {
+  // The API package version, for example "cask.v1".
+  string api_version = 1;
+  // The cask release version.
+  string cask_version = 2;
+}
+
+message PingRequest {
+  string payload = 1;
+}
+
+message PingResponse {
+  string payload = 1;
+}
