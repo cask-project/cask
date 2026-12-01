@@ -15,7 +15,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, mkfifo};
 
 use crate::bundle::{Bundle, BundleError};
-use crate::rootfs::BindMount;
+use crate::rootfs::{BindMount, Protections};
 use crate::state::{self, Record, Status};
 
 /// File name of the shim binary, looked up next to the runtime binary.
@@ -364,4 +364,48 @@ pub fn parse_signal(text: &str) -> Result<Signal, ContainerError> {
 /// Opens the container's log for writing, creating it if needed.
 pub fn open_log(root: &Path, id: &str, stream: &str) -> std::io::Result<File> {
     File::create(state::log_path(root, id, stream))
+}
+
+/// Reads the masked and read-only paths from the bundle's `linux` section.
+pub fn protections_from_spec(bundle: &Bundle) -> Protections {
+    let linux = bundle.spec().linux().as_ref();
+    let to_paths = |list: Option<&Vec<String>>| -> Vec<PathBuf> {
+        list.map(|v| v.iter().map(PathBuf::from).collect())
+            .unwrap_or_default()
+    };
+    Protections {
+        masked: to_paths(linux.and_then(|l| l.masked_paths().as_ref())),
+        readonly: to_paths(linux.and_then(|l| l.readonly_paths().as_ref())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protections_are_read_from_the_linux_section() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("rootfs")).unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{
+                "ociVersion": "1.0.2",
+                "process": { "user": {"uid":0,"gid":0}, "args": ["sh"], "cwd": "/" },
+                "root": { "path": "rootfs" },
+                "linux": {
+                    "maskedPaths": ["/proc/kcore", "/etc/secret"],
+                    "readonlyPaths": ["/etc/ro"]
+                }
+            }"#,
+        )
+        .unwrap();
+        let bundle = Bundle::load(dir.path()).unwrap();
+        let p = protections_from_spec(&bundle);
+        assert_eq!(
+            p.masked,
+            vec![PathBuf::from("/proc/kcore"), PathBuf::from("/etc/secret")]
+        );
+        assert_eq!(p.readonly, vec![PathBuf::from("/etc/ro")]);
+    }
 }

@@ -16,7 +16,7 @@
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
     use cask_runtime::Bundle;
-    use cask_runtime::container::{bind_mounts, open_log};
+    use cask_runtime::container::{bind_mounts, open_log, protections_from_spec};
     use cask_runtime::namespaces::NamespaceKind::{Ipc, Mount, Network, Pid, User, Uts};
     use cask_runtime::namespaces::{map_rootless_ids, unshare_namespaces};
     use cask_runtime::process::prepare_and_exec;
@@ -105,7 +105,11 @@ fn main() -> std::process::ExitCode {
 
             // The container gets its own mount namespace, so the pivot does not reach the shim.
             unshare_namespaces(&[Mount])?;
-            pivot_into_rootfs(&bundle.rootfs(), &bind_mounts(&bundle))?;
+            pivot_into_rootfs(
+                &bundle.rootfs(),
+                &bind_mounts(&bundle),
+                &protections_from_spec(&bundle),
+            )?;
             if let Some(name) = bundle.spec().hostname().as_ref() {
                 sethostname(name)?;
             }
