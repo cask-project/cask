@@ -178,11 +178,20 @@ fn cgroup_limits_are_applied_during_run() {
         &root,
         &["run", "--detach", "--bundle", bundle.to_str().unwrap()],
     );
-    assert!(
-        out.status.success(),
-        "detach failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    if !out.status.success() {
+        // Show each container's shim.log, so a shim failure is visible in CI.
+        let mut logs = String::new();
+        if let Ok(dirs) = fs::read_dir(&root) {
+            for d in dirs.flatten() {
+                let log = fs::read_to_string(d.path().join("shim.log")).unwrap_or_default();
+                logs.push_str(&format!("--- {} shim.log ---\n{log}\n", d.path().display()));
+            }
+        }
+        panic!(
+            "detach failed: {}\n{logs}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
 
     let cgroup = Path::new(&parent).join(format!("cask-{id}"));
