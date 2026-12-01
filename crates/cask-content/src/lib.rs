@@ -4,6 +4,8 @@
 
 pub mod blob;
 pub mod manifest;
+pub mod registry;
 
 pub use blob::{BlobError, BlobStore};
 pub use manifest::{ArtifactKind, ManifestError};
+pub use registry::{Credentials, RegistryClient, RegistryError};
