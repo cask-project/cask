@@ -5,16 +5,27 @@
 //! ```text
 //! cask run --bundle DIR [--detach]   run a bundle; print its output; exit with its exit code
 //! cask wait ID                       wait for a detached container; exit with its exit code
+//! cask build [-f FILE] -t NAME[:TAG] [CONTEXT]   build a Containerfile into a tagged image
 //! ```
 //!
 //! The state root defaults to `$CASK_ROOT`, or `$HOME/.cask/runtime`.
 //! Exit codes: the container's exit code (128 + signal when killed by a signal),
 //! 1 on a cask error, 2 on usage errors.
 
+mod build;
+
 use std::process::ExitCode;
 
-#[cfg(target_os = "linux")]
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("build") {
+        return build::run(&args[1..]);
+    }
+    container_main()
+}
+
+#[cfg(target_os = "linux")]
+fn container_main() -> ExitCode {
     use cask_core::ContainerId;
     use cask_runtime::container::{Runtime, RuntimeBackend};
     use cask_runtime::state::{self, Status};
@@ -127,7 +138,7 @@ fn exit_code(code: i32) -> ExitCode {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn main() -> ExitCode {
+fn container_main() -> ExitCode {
     eprintln!("cask: running containers requires Linux");
     ExitCode::FAILURE
 }

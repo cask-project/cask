@@ -207,6 +207,32 @@ fn parse_env(args: &str) -> Result<Vec<(String, String)>, String> {
     Ok(vec![(k.to_owned(), v.trim().to_owned())])
 }
 
+impl std::fmt::Display for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Form::Shell(cmd) => write!(f, "{cmd}"),
+            Form::Exec(args) => write!(f, "{args:?}"),
+        }
+    }
+}
+
+/// The instruction as it reads in a Containerfile, for progress and error messages.
+impl std::fmt::Display for Instruction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Instruction::From(base) => write!(f, "FROM {base}"),
+            Instruction::Run(form) => write!(f, "RUN {form}"),
+            Instruction::Copy { sources, dest } => write!(f, "COPY {} {dest}", sources.join(" ")),
+            Instruction::Env(pairs) => {
+                let pairs: Vec<String> = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                write!(f, "ENV {}", pairs.join(" "))
+            }
+            Instruction::Cmd(form) => write!(f, "CMD {form}"),
+            Instruction::Entrypoint(form) => write!(f, "ENTRYPOINT {form}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

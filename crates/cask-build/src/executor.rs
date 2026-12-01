@@ -43,6 +43,17 @@ pub struct ImageConfig {
     pub entrypoint: Vec<String>,
 }
 
+/// How an instruction finished, as reported to the observer of [`build_observed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepOutcome {
+    /// An instruction that changes only the config (ENV, CMD, ENTRYPOINT).
+    Config,
+    /// An instruction that ran.
+    Ran,
+    /// An instruction whose result came from the build cache.
+    Cached,
+}
+
 /// What a successful build produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildOutput {
@@ -109,6 +120,9 @@ pub enum BuildError {
     /// Storing a layer or image document failed.
     #[error("store: {0}")]
     Store(String),
+    /// An image in the store could not be read back.
+    #[error("image: {0}")]
+    Image(String),
 }
 
 fn io_err(op: &'static str, path: &Path, source: io::Error) -> BuildError {
@@ -337,8 +351,11 @@ fn copy_sources(
     dest: &str,
     line: usize,
 ) -> Result<(), BuildError> {
-    let dest_dir = work.join(dest.trim_start_matches('/'));
-    fs::create_dir_all(&dest_dir).map_err(|e| io_err("create", &dest_dir, e))?;
+    // As in a Dockerfile: a single file to a destination without a trailing slash is written
+    // to that path. Otherwise the destination is a directory, and a directory source has its
+    // contents copied into it.
+    let dest_path = work.join(dest.trim_start_matches('/'));
+    let dest_is_dir = sources.len() > 1 || dest.ends_with('/');
     for src in sources {
         let from = context.join(src);
         if !from.exists() {
@@ -347,13 +364,19 @@ fn copy_sources(
                 path: src.clone(),
             });
         }
-        let name = from.file_name().map(PathBuf::from).unwrap_or_default();
-        let to = dest_dir.join(&name);
         if from.is_dir() {
-            copy_tree(&from, &to)?;
-        } else {
-            fs::copy(&from, &to).map_err(|e| io_err("copy", &from, e))?;
+            copy_tree(&from, &dest_path)?;
+            continue;
         }
+        let to = if dest_is_dir {
+            dest_path.join(from.file_name().unwrap_or_default())
+        } else {
+            dest_path.clone()
+        };
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_err("create", parent, e))?;
+        }
+        fs::copy(&from, &to).map_err(|e| io_err("copy", &from, e))?;
     }
     Ok(())
 }
@@ -479,6 +502,20 @@ pub fn build(
     state: &Path,
     shim: &Path,
 ) -> Result<BuildOutput, BuildError> {
+    build_observed(steps, base, context, store, state, shim, &mut |_, _| {})
+}
+
+/// Like [`build`], and calls `observe` once for each instruction after FROM, when it
+/// finishes. This is how the CLI prints progress.
+pub fn build_observed(
+    steps: &[Step],
+    base: &Path,
+    context: &Path,
+    store: &BlobStore,
+    state: &Path,
+    shim: &Path,
+    observe: &mut dyn FnMut(&Step, StepOutcome),
+) -> Result<BuildOutput, BuildError> {
     let mut steps = steps.iter();
     match steps.next().map(|s| &s.instruction) {
         Some(Instruction::From(_)) => {}
@@ -529,7 +566,10 @@ pub fn build(
             Instruction::Copy { sources, .. } => Some(sources_digest(context, sources, step.line)?),
             Instruction::Run(_) => Some(digest_of(&config.env.join("\n"))),
         };
-        let Some(extra) = extra else { continue };
+        let Some(extra) = extra else {
+            observe(step, StepOutcome::Config);
+            continue;
+        };
 
         let key = step_key(&chain, &text, &extra);
         chain = key;
@@ -537,6 +577,7 @@ pub fn build(
             Replay::Hit(layer) => {
                 cache_hits += 1;
                 layers.extend(layer);
+                observe(step, StepOutcome::Cached);
             }
             Replay::Miss => {
                 let before = manifest(&work)?;
@@ -560,6 +601,7 @@ pub fn build(
                     .put(&key, &entry)
                     .map_err(|e| io_err("cache", &cache_dir, e))?;
                 layers.extend(layer);
+                observe(step, StepOutcome::Ran);
             }
         }
     }

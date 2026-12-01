@@ -4,6 +4,8 @@
 pub mod cache;
 pub mod containerfile;
 pub mod executor;
+pub mod image;
 
 pub use containerfile::{Form, Instruction, ParseError, RECIPE_FILE_NAMES, Step, parse};
-pub use executor::{BuildError, BuildOutput, ImageConfig, build};
+pub use executor::{BuildError, BuildOutput, ImageConfig, StepOutcome, build, build_observed};
+pub use image::materialize;
