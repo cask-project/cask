@@ -42,15 +42,21 @@ fn make_bundle(dir: &Path, args: &[&str]) -> PathBuf {
     fs::create_dir_all(&rootfs).unwrap();
     for name in ["bin", "sbin", "lib", "lib64"] {
         let host = Path::new("/").join(name);
+        // Merged-/usr systems link /bin to /usr/bin, sometimes with an absolute target.
         let links_into_usr = fs::read_link(&host)
-            .map(|t| t.starts_with("usr"))
+            .map(|t| {
+                t.to_string_lossy()
+                    .trim_start_matches('/')
+                    .starts_with("usr")
+            })
             .unwrap_or(false);
         if links_into_usr {
             std::os::unix::fs::symlink(format!("usr/{name}"), rootfs.join(name)).unwrap();
         }
     }
+    // Check the link itself. Its target is only reachable after the bind mount.
     assert!(
-        rootfs.join("bin").exists(),
+        fs::symlink_metadata(rootfs.join("bin")).is_ok(),
         "host /bin must link into /usr for this test"
     );
 
