@@ -18,6 +18,15 @@ jobs:
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
           rustup default 1.100.1
+      - name: Allow unprivileged user namespaces (Linux runners)
+        if: runner.os == 'Linux'
+        run: |
+          # Ubuntu's AppArmor policy blocks capabilities inside unprivileged user
+          # namespaces. The rootless namespace tests need them. This is an
+          # ephemeral GitHub-hosted runner.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy

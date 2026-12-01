@@ -2,5 +2,7 @@
 //! (whitepaper section 4.1). Syscall wrappers that need `unsafe` will live under `sys`.
 
 pub mod bundle;
+pub mod namespaces;
 
 pub use bundle::{Bundle, BundleError};
+pub use namespaces::{NamespaceError, NamespaceKind};
