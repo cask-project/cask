@@ -196,12 +196,8 @@ pub fn apply_default_seccomp() -> Result<(), ProcessError> {
     // applies ENOSYS and never EPERM to it.
     let mut nosys: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     nosys.insert(libc::SYS_clone3, Vec::new());
-    install_filter(
-        nosys,
-        SeccompAction::Errno(libc::ENOSYS as u32),
-        SeccompAction::Allow,
-        arch,
-    )?;
+    // EXPERIMENT: stacked ENOSYS filter disabled to test whether stacking breaks container startup.
+    let _ = (nosys, arch);
 
     // An empty rule chain allows the syscall for any arguments.
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
