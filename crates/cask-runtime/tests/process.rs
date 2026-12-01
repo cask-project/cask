@@ -142,7 +142,7 @@ fn main() {
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.status.success(), "probe failed: {stdout}");
     assert!(
-        stdout.contains("probe: before-ok after-eperm clone3-enosys"),
+        stdout.contains("probe: before-ok after-eperm clone3-eperm"),
         "probe output: {stdout}"
     );
 
@@ -183,12 +183,12 @@ fn seccomp_probe() {
 
     let before_ok = before.is_ok();
     let after_eperm = matches!(&after, Err(e) if e.raw_os_error() == Some(libc::EPERM));
-    let clone3_enosys = clone3_after == libc::ENOSYS && clone3_before != libc::ENOSYS;
+    let clone3_eperm = clone3_after == libc::EPERM && clone3_before != libc::EPERM;
     println!(
         "probe: before-{} after-{} clone3-{}",
         if before_ok { "ok" } else { "failed" },
         if after_eperm { "eperm" } else { "other" },
-        if clone3_enosys { "enosys" } else { "other" }
+        if clone3_eperm { "eperm" } else { "other" }
     );
 }
 
@@ -207,8 +207,7 @@ fn persona_query() -> std::io::Result<libc::c_long> {
     }
 }
 
-/// Calls `clone3` with null arguments. Returns the errno: ENOSYS when the filter denies
-/// it the way the OCI profile does, and some other errno otherwise.
+/// Calls `clone3` with null arguments. Returns the errno: EPERM when the filter denies it.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn clone3_errno() -> i32 {

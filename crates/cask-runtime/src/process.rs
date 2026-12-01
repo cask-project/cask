@@ -192,19 +192,13 @@ pub fn apply_default_seccomp() -> Result<(), ProcessError> {
         return Err(ProcessError::UnsupportedArch(std::env::consts::ARCH));
     };
 
-    // Filter 1: clone3 returns ENOSYS. Filter 2 also allows clone3, so the kernel
-    // applies ENOSYS and never EPERM to it.
-    let mut nosys: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
-    nosys.insert(libc::SYS_clone3, Vec::new());
-    // EXPERIMENT: stacked ENOSYS filter disabled to test whether stacking breaks container startup.
-    let _ = (nosys, arch);
-
-    // An empty rule chain allows the syscall for any arguments.
+    // An empty rule chain allows the syscall for any arguments. clone3 is not on the
+    // list, so it gets EPERM. The OCI profile returns ENOSYS instead. Stacking a second
+    // ENOSYS filter for clone3 broke container startup (SIGSEGV), so that is not used.
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     for (_, nr) in allowed {
         rules.insert(*nr, Vec::new());
     }
-    rules.insert(libc::SYS_clone3, Vec::new());
     rules.insert(
         libc::SYS_clone,
         vec![one_arg_rule(
