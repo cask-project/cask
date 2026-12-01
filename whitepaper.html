@@ -1,0 +1,507 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cask — Component Whitepaper</title>
+<style>
+  :root {
+    --bg: #fbfaf7;
+    --surface: #ffffff;
+    --text: #1d1c1a;
+    --muted: #6b6760;
+    --rule: #e4e1da;
+    --accent: #b5522b;
+    --accent-soft: #f6e7df;
+    --code-bg: #f3f1ec;
+    --box: #efece5;
+    --box-stroke: #8a857b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161513;
+      --surface: #1d1c1a;
+      --text: #ece9e2;
+      --muted: #a29d93;
+      --rule: #34322e;
+      --accent: #e08a5f;
+      --accent-soft: #3a2a21;
+      --code-bg: #242320;
+      --box: #272622;
+      --box-stroke: #6f6a61;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #161513;
+    --surface: #1d1c1a;
+    --text: #ece9e2;
+    --muted: #a29d93;
+    --rule: #34322e;
+    --accent: #e08a5f;
+    --accent-soft: #3a2a21;
+    --code-bg: #242320;
+    --box: #272622;
+    --box-stroke: #6f6a61;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px 80px; }
+  header.cover { padding: 56px 0 32px; border-bottom: 1px solid var(--rule); margin-bottom: 32px; }
+  .eyebrow { color: var(--accent); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; font-weight: 600; }
+  h1 { font-size: 40px; line-height: 1.15; margin: 10px 0 12px; letter-spacing: -.01em; }
+  .subtitle { color: var(--muted); font-size: 18px; margin: 0 0 20px; }
+  .meta { color: var(--muted); font-size: 14px; }
+  .meta span + span::before { content: " · "; }
+  h2 { font-size: 26px; margin: 48px 0 12px; letter-spacing: -.005em; }
+  h3 { font-size: 19px; margin: 32px 0 8px; }
+  h4 { font-size: 15px; margin: 20px 0 6px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  p, li { margin: 0 0 14px; }
+  ul, ol { padding-left: 22px; margin: 0 0 16px; }
+  li { margin-bottom: 6px; }
+  a { color: var(--accent); }
+  code { font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code-bg); padding: 1px 6px; border-radius: 4px; }
+  pre { background: var(--code-bg); padding: 14px 16px; border-radius: 8px; overflow-x: auto; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0 0 18px; }
+  pre code { background: none; padding: 0; font-size: inherit; }
+  .callout { background: var(--accent-soft); border-left: 3px solid var(--accent); padding: 14px 18px; border-radius: 6px; margin: 20px 0; }
+  .callout p:last-child { margin-bottom: 0; }
+  .toc { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 18px 22px; margin: 24px 0 8px; }
+  .toc h4 { margin-top: 0; }
+  .toc ol { margin: 0; padding-left: 20px; columns: 2; column-gap: 28px; }
+  .toc li { break-inside: avoid; font-size: 15px; }
+  .toc a { text-decoration: none; }
+  table { width: 100%; border-collapse: collapse; margin: 14px 0 22px; font-size: 14.5px; display: block; overflow-x: auto; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
+  figure { margin: 24px 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 16px; }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption { color: var(--muted); font-size: 13.5px; margin-top: 10px; }
+  .component { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 18px 22px; margin: 18px 0; }
+  .component h3 { margin-top: 0; }
+  .tag { display: inline-block; font-size: 12px; color: var(--accent); background: var(--accent-soft); padding: 2px 8px; border-radius: 99px; margin-right: 6px; font-family: ui-monospace, Menlo, monospace; }
+  .draft-note { color: var(--muted); font-size: 14px; font-style: italic; }
+  footer { margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 13.5px; }
+  @media (max-width: 600px) {
+    h1 { font-size: 30px; }
+    h2 { font-size: 22px; }
+    .toc ol { columns: 1; }
+    .wrap { padding: 0 16px 60px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="cover">
+  <div class="eyebrow">Whitepaper · Draft 5</div>
+  <h1>cask</h1>
+  <p class="subtitle">A container-native stack written in Rust: the components, their responsibilities, and how they fit together.</p>
+  <div class="meta"><span>Status: draft for discussion</span><span>Platform: Linux first</span><span>Language: Rust (stable)</span></div>
+</header>
+
+<div class="toc">
+  <h4>Contents</h4>
+  <ol>
+    <li><a href="#abstract">Abstract</a></li>
+    <li><a href="#goals">Goals and non-goals</a></li>
+    <li><a href="#overview">Architecture overview</a></li>
+    <li><a href="#components">Components</a></li>
+    <li><a href="#lifecycle">Container lifecycle</a></li>
+    <li><a href="#processes">Process and IPC model</a></li>
+    <li><a href="#workspace">Workspace layout</a></li>
+    <li><a href="#security">Security posture</a></li>
+    <li><a href="#failure">Failure and recovery</a></li>
+    <li><a href="#roadmap">Roadmap</a></li>
+    <li><a href="#open">Decisions</a></li>
+  </ol>
+</div>
+
+<h2 id="abstract">1. Abstract</h2>
+<p>cask is a set of cooperating Rust components that together build, run, inspect, and manage containers. WebAssembly support is parked (section 4.11). It follows the Open Container Initiative (OCI) image and runtime specifications so that images built by existing tools run unchanged, while keeping each responsibility in its own crate and process so that parts can be replaced, tested, and hardened independently.</p>
+<p>The stack is split into a low-level <strong>runtime</strong> that creates a single container, a per-container <strong>shim</strong> that keeps it alive, a long-running <strong>manager</strong> daemon that owns desired state, a <strong>content</strong> layer for images, a daemonless <strong>build</strong> tool that produces new images, a <strong>snapshot</strong> layer for root filesystems, a <strong>network</strong> layer, and a thin <strong>CLI</strong> plus a typed <strong>API</strong> that everything else talks through.</p>
+
+<h2 id="goals">2. Goals and non-goals</h2>
+<h3>Goals</h3>
+<ul>
+  <li><strong>OCI compatibility.</strong> Consume OCI images and run OCI runtime bundles without bespoke formats.</li>
+  <li><strong>Daemonless builds.</strong> Images can be built by a short-lived process that exits when done, so building needs no long-running service and no root.</li>
+  <li><strong>Two workload kinds.</strong> Linux containers are the workload kind on the roadmap. WASI components are parked (section 4.11), and would run under the same API, lifecycle, and policy.</li>
+  <li><strong>Small, separable components.</strong> Each component has one job, a narrow interface, and can be used on its own.</li>
+  <li><strong>Memory safety in the control path.</strong> All code that touches namespaces, mounts, cgroups, and sockets is Rust, with <code>unsafe</code> confined to audited syscall wrappers.</li>
+  <li><strong>Survivable daemon.</strong> Restarting or crashing the manager must not kill running containers.</li>
+  <li><strong>Secure by default.</strong> Rootless operation, a default seccomp profile, dropped capabilities, and no privileged mode unless explicitly requested.</li>
+  <li><strong>Observable.</strong> Structured logs, metrics, and traces are first-class, not added later.</li>
+</ul>
+<h3>Non-goals</h3>
+<ul>
+  <li>Multi-node orchestration and scheduling. This is a future layer that sits above the manager, planned as Version 9.</li>
+  <li>Windows and macOS container support. Linux is the only target on the roadmap.</li>
+  <li>Building a new image format. We consume OCI images and do not extend them.</li>
+</ul>
+
+<h2 id="overview">3. Architecture overview</h2>
+<p>Clients talk to the manager. The one exception is <code>cask build</code>, which runs standalone (section 4.5). The manager delegates image work to the content layer, rootfs work to the snapshotter, and networking to the network layer. For each running container it starts a shim, which in turn invokes the runtime to create and then supervise the container process. The parked WebAssembly design (section 4.11) would follow the same path. Image builds are a separate path: <code>cask-build</code> runs to completion without a daemon, the way Buildah does, and writes finished images into the content store that the manager later runs from.</p>
+
+<figure>
+<svg viewBox="0 0 760 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Component diagram">
+  <defs>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="var(--box-stroke)"/>
+    </marker>
+  </defs>
+  <style>
+    .b { fill: var(--box); stroke: var(--box-stroke); stroke-width: 1.2; rx: 8; }
+    .h { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.2; rx: 8; }
+    .t { fill: var(--text); font: 600 14px -apple-system, Segoe UI, sans-serif; }
+    .s { fill: var(--muted); font: 12px -apple-system, Segoe UI, sans-serif; }
+    .l { stroke: var(--box-stroke); stroke-width: 1.2; fill: none; marker-end: url(#arr); }
+  </style>
+
+  <!-- Clients -->
+  <rect class="h" x="20" y="30" width="160" height="70"/>
+  <text class="t" x="100" y="58" text-anchor="middle">cask (CLI)</text>
+  <text class="s" x="100" y="78" text-anchor="middle">clap · gRPC client</text>
+
+  <rect class="h" x="20" y="130" width="160" height="70"/>
+  <text class="t" x="100" y="158" text-anchor="middle">Other clients</text>
+  <text class="s" x="100" y="178" text-anchor="middle">SDKs · dashboards</text>
+
+  <!-- Manager -->
+  <rect class="h" x="250" y="60" width="200" height="110"/>
+  <text class="t" x="350" y="92" text-anchor="middle">cask-manager</text>
+  <text class="s" x="350" y="112" text-anchor="middle">desired state · lifecycle</text>
+  <text class="s" x="350" y="130" text-anchor="middle">event bus · state DB</text>
+  <text class="s" x="350" y="150" text-anchor="middle">gRPC API (cask-api)</text>
+
+  <!-- Support services -->
+  <rect class="b" x="520" y="20" width="220" height="60"/>
+  <text class="t" x="630" y="46" text-anchor="middle">cask-content</text>
+  <text class="s" x="630" y="64" text-anchor="middle">OCI images · blob store</text>
+
+  <rect class="b" x="520" y="100" width="220" height="60"/>
+  <text class="t" x="630" y="126" text-anchor="middle">cask-snapshot</text>
+  <text class="s" x="630" y="144" text-anchor="middle">overlayfs · rootfs · volumes</text>
+
+  <rect class="b" x="520" y="180" width="220" height="60"/>
+  <text class="t" x="630" y="206" text-anchor="middle">cask-net</text>
+  <text class="s" x="630" y="224" text-anchor="middle">netns · veth · bridge · DNS</text>
+
+  <!-- Per-container path -->
+  <rect class="b" x="250" y="230" width="200" height="60"/>
+  <text class="t" x="350" y="256" text-anchor="middle">cask-shim (per container)</text>
+  <text class="s" x="350" y="274" text-anchor="middle">outlives manager · reaps child</text>
+
+  <rect class="b" x="250" y="320" width="200" height="60"/>
+  <text class="t" x="350" y="346" text-anchor="middle">cask-runtime (OCI)</text>
+  <text class="s" x="350" y="364" text-anchor="middle">namespaces · cgroups · seccomp</text>
+
+  <rect class="b" x="20" y="320" width="160" height="60"/>
+  <text class="t" x="100" y="346" text-anchor="middle">Container process</text>
+  <text class="s" x="100" y="364" text-anchor="middle">your workload</text>
+
+  <!-- Build -->
+  <rect class="b" x="520" y="320" width="220" height="60"/>
+  <text class="t" x="630" y="346" text-anchor="middle">cask-build (daemonless)</text>
+  <text class="s" x="630" y="364" text-anchor="middle">Containerfile · layer commit</text>
+  <path class="l" d="M520,350 L450,350"/>
+  <text class="s" x="485" y="340" text-anchor="middle">RUN steps</text>
+
+  <!-- Arrows -->
+  <path class="l" d="M180,65 L250,100"/>
+  <path class="l" d="M180,165 L250,140"/>
+  <path class="l" d="M450,100 L520,50"/>
+  <path class="l" d="M450,110 L520,130"/>
+  <path class="l" d="M450,130 L520,210"/>
+  <path class="l" d="M350,170 L350,230"/>
+  <path class="l" d="M350,290 L350,320"/>
+  <path class="l" d="M250,350 L180,350"/>
+</svg>
+<figcaption>Figure 1. Clients talk to the manager, except cask build, which runs standalone. The manager coordinates support services and starts one shim per container; the shim drives the OCI runtime. The build tool runs separately, with no manager in the path, and uses the runtime only for RUN steps.</figcaption>
+</figure>
+
+<h2 id="components">4. Components</h2>
+<p>Each component below lists its responsibility, what it owns, what it deliberately does not do, and the crates we expect to use. Crate names are candidates, not commitments.</p>
+
+<div class="component" id="cask-runtime">
+  <h3>4.1 cask-runtime <span class="tag">OCI runtime</span></h3>
+  <p><strong>Responsibility.</strong> Create, start, signal, and delete a single container from an OCI runtime bundle (<code>config.json</code> plus a rootfs). This is the only component that creates the isolation boundary (namespaces, <code>pivot_root</code>, capabilities, seccomp). Mounts for rootfs and network setup are privileged too, but they belong to cask-snapshot and cask-net.</p>
+  <p><strong>Owns.</strong> Namespace setup (user, pid, mount, net, uts, ipc, cgroup), <code>pivot_root</code>, mounts, cgroups v2 limits, capability sets, <code>no_new_privs</code>, seccomp filters, and <code>exec</code> of the entrypoint.</p>
+  <p><strong>Does not.</strong> Pull images, manage networks beyond joining a provided netns, or keep state between invocations. It is invoked, does its job, and exits (after handing the container process to the shim).</p>
+  <p><strong>Candidate crates.</strong> <code>oci-spec</code> for config types, <code>rustix</code> or <code>nix</code> for syscalls, <code>caps</code> for capabilities, <code>seccompiler</code> or <code>libseccomp</code> for filters.</p>
+  <p><strong>Interface.</strong> A CLI compatible with the OCI runtime command contract (<code>create</code>, <code>start</code>, <code>state</code>, <code>kill</code>, <code>delete</code>) so existing tooling can drive it too. Internally, the Linux OCI backend and the WebAssembly backend (section 4.11) sit behind one backend interface.</p>
+</div>
+
+<div class="component" id="cask-shim">
+  <h3>4.2 cask-shim <span class="tag">per-container</span></h3>
+  <p><strong>Responsibility.</strong> Sit between the manager and a container for the container's entire life. It is the container's parent process from the host's point of view, and it collects exit status and holds stdio. A shim crash does not stop the container, and neither does a manager restart.</p>
+  <p><strong>Owns.</strong> Container stdio, written to per-container log files rather than pipes, so output keeps flowing if the shim dies. Exit-code recording, the container's control socket, and reattachment after a restart, using the container's PID and start time.</p>
+  <p><strong>Does not.</strong> Make policy decisions. It only executes what the manager asks and reports what happened.</p>
+  <p><strong>Candidate crates.</strong> <code>tokio</code> for async IO, <code>nix</code> for process control, <code>tracing</code> for logs.</p>
+</div>
+
+<div class="component" id="cask-manager">
+  <h3>4.3 cask-manager <span class="tag">daemon</span></h3>
+  <p><strong>Responsibility.</strong> The source of truth for what should be running. It accepts requests, records desired and observed state, starts and stops containers through shims, and applies restart policies.</p>
+  <p><strong>Owns.</strong> The state database (container records, image references, network attachments, volume mounts), the event bus, restart and health-check policy, and resource accounting. Schema migrations are forward-only (see decisions).</p>
+  <p><strong>Does not.</strong> Touch namespaces or mounts directly. Those belong to the runtime. It also does not parse image layers, which belongs to the content layer.</p>
+  <p><strong>Candidate crates.</strong> <code>tokio</code>, <code>tonic</code> and <code>prost</code> for gRPC, <code>rusqlite</code> (SQLite) for state, <code>tracing</code> with OpenTelemetry export.</p>
+  <p><strong>Design rule.</strong> State is reconciled, not commanded. The manager records a desired state and a control loop converges observed state toward it. This makes restarts and partial failures ordinary cases rather than special cases.</p>
+</div>
+
+<div class="component" id="cask-content">
+  <h3>4.4 cask-content <span class="tag">images</span></h3>
+  <p><strong>Responsibility.</strong> Fetch, verify, store, and describe OCI images and OCI artifacts, including WebAssembly components.</p>
+  <p><strong>Owns.</strong> The content-addressed blob store (keyed by SHA-256 digest), image index and manifest parsing, artifact type detection (WIT-only packages and full components currently share one media type, so content must tell them apart), registry authentication, and layer unpacking metadata.</p>
+  <p><strong>Does not.</strong> Mount layers. The snapshotter does that. Content is immutable once written and verified against its digest before it is visible to anyone else.</p>
+  <p><strong>Candidate crates.</strong> <code>oci-spec</code>, <code>oci-client</code> (or <code>oci-distribution</code>), <code>sha2</code>, <code>flate2</code> and <code>zstd</code> for compressed layers, <code>tar</code>.</p>
+</div>
+
+<div class="component" id="cask-build">
+  <h3>4.5 cask-build <span class="tag">images · daemonless</span></h3>
+  <p><strong>Responsibility.</strong> Turn a build recipe (a Containerfile, or later a scripted build) into an OCI image. Like Buildah, it is a short-lived tool rather than a service: it runs to completion and exits, so building needs no daemon and no privileged background process.</p>
+  <p><strong>Owns.</strong> Containerfile parsing, the build's working container and its writable snapshot, committing each instruction's changes as a new layer blob, assembling the image config and manifest, and the build cache, keyed by parent layer digest and instruction text.</p>
+  <p><strong>Does not.</strong> Keep state beyond the cache, or run anything long-term. For <code>RUN</code> steps it asks cask-runtime for a throwaway container, waits for it to exit, and discards it. It does not decide where an image is stored or pushed; registry transfer goes through cask-content.</p>
+  <p><strong>Relies on.</strong> cask-content for base images and for writing new blobs, cask-snapshot for the working root filesystem, and cask-runtime for <code>RUN</code> steps.</p>
+  <p><strong>Interface.</strong> Exposed as <code>cask build</code> in the CLI and as a library crate. Builds run standalone: no manager and no daemon is needed. The manager does not run builds; it only runs the images they produce, and it does not own build state.</p>
+  <p><strong>Candidate crates.</strong> <code>oci-spec</code> for image config and manifests; a Containerfile parser crate, or a small hand-written parser since the instruction set is small; <code>tar</code> and <code>sha2</code> for layer diffs.</p>
+  <p><strong>Design rule.</strong> Builds should be reproducible where the instructions allow it: fixed timestamps, sorted tar entries, and a base image pinned by digest rather than by tag. The same inputs should produce the same layer digests, so caching and verification work without extra machinery.</p>
+</div>
+
+<div class="component" id="cask-snapshot">
+  <h3>4.6 cask-snapshot <span class="tag">rootfs</span></h3>
+  <p><strong>Responsibility.</strong> Turn a stack of image layers into a writable root filesystem for one container, and manage named volumes.</p>
+  <p><strong>Owns.</strong> The snapshot chain (parent to child), overlayfs mounts with upper, lower, and work directories, and volume lifecycle independent of containers.</p>
+  <p><strong>Does not.</strong> Decide when a container runs or stops. It only prepares and tears down the filesystem it is asked for. WebAssembly workloads have no rootfs and do not use it; their volumes come from this crate and are mapped to WASI preopened directories.</p>
+  <p><strong>Candidate crates.</strong> <code>rustix</code> for the <code>mount</code> calls, <code>walkdir</code> for cleanup, and fuse-overlayfs as the rootless fallback. A pluggable interface leaves room for other backends (btrfs, ZFS) later.</p>
+</div>
+
+<div class="component" id="cask-net">
+  <h3>4.7 cask-net <span class="tag">networking</span></h3>
+  <p><strong>Responsibility.</strong> Configure network interfaces inside container network namespaces, attach containers to networks, and provide name resolution between containers.</p>
+  <p><strong>Owns.</strong> Two network modes behind one interface. Rootless (the default) uses a userspace network stack, pasta from the passt project, which gives outbound access and port forwarding without privileges. Root mode uses kernel bridge and veth setup, IP address management (IPAM), and nftables port-publishing rules. Both modes provide an embedded DNS responder for container names.</p>
+  <p><strong>Does not.</strong> Create the network namespace itself. The runtime does that and hands the path to cask-net, which configures it from the host side.</p>
+  <p><strong>Candidate crates.</strong> <code>rtnetlink</code> and <code>netlink-packet-route</code> for kernel networking, <code>nftables</code>-compatible rules via a netlink or nft wrapper; pasta, run as a separate helper process for rootless mode.</p>
+</div>
+
+<div class="component" id="cask-cli">
+  <h3>4.8 cask (CLI) <span class="tag">user interface</span></h3>
+  <p><strong>Responsibility.</strong> The human-facing entry point. Every subcommand is a thin translation from arguments to one or more API calls, with formatted output.</p>
+  <p><strong>Owns.</strong> Argument parsing, output formatting (table, JSON, and a stable machine-readable form), shell completions, and exit-code conventions.</p>
+  <p><strong>Does not.</strong> Contain business logic. If a behavior exists only in the CLI, it is a bug. Anything the CLI can do through the manager, the API can do. The exception is standalone tools such as <code>cask build</code>, which run without the manager and so have no API.</p>
+  <p><strong>Candidate crates.</strong> <code>clap</code> for parsing, <code>tonic</code> for the client, <code>comfy-table</code> or <code>tabled</code> for tables, <code>serde_json</code> for JSON output.</p>
+</div>
+
+<div class="component" id="cask-api">
+  <h3>4.9 cask-api <span class="tag">contract</span></h3>
+  <p><strong>Responsibility.</strong> The typed contract between clients and the manager. It is the one place where the stack's external shape is defined.</p>
+  <p><strong>Owns.</strong> Protobuf service and message definitions, versioning rules, and generated Rust bindings used by the CLI, the manager, and any SDK.</p>
+  <p><strong>Transport.</strong> gRPC over a Unix domain socket by default, with optional TLS over TCP for remote management. Access is controlled by socket file permissions locally and mutual TLS remotely.</p>
+  <p><strong>Candidate crates.</strong> <code>prost</code>, <code>tonic</code>, <code>tonic-build</code>.</p>
+</div>
+
+<div class="component" id="cask-policy">
+  <h3>4.10 cask-policy and cask-observe <span class="tag">cross-cutting</span></h3>
+  <p><strong>cask-policy.</strong> Security configuration as data: default seccomp profile, capability presets, image signature verification (for example Sigstore or cosign), and admission rules applied by the manager before a container starts.</p>
+  <p><strong>cask-observe.</strong> Structured logging through <code>tracing</code>, Prometheus-style metrics, and OpenTelemetry traces that span the CLI, manager, shim, and runtime. A single request ID follows an operation across every process it touches.</p>
+</div>
+
+<div class="component" id="wasm">
+  <h3>4.11 WebAssembly backend <span class="tag">parked</span></h3>
+  <p class="draft-note">Parked. WebAssembly is not on the roadmap for now. This design is kept so it can be picked up later, and nothing on the roadmap depends on it.</p>
+  <p><strong>Responsibility.</strong> Run WASI 0.2 components as workloads, alongside Linux containers, under the same manager, lifecycle, API, and policy. The backend lives inside cask-runtime, behind the same backend interface as the Linux OCI backend.</p>
+  <p><strong>Owns.</strong> Instantiating components with wasmtime; mapping the manifest's grants to WASI capabilities (preopened directories from volumes, environment variables, network access through cask-net); and reporting traps and exit status to the shim.</p>
+  <p><strong>Does not.</strong> Mount rootfs or layers, because a component has none. It does not expose host capabilities the manifest does not grant. It does not define an artifact format; components are stored as OCI artifacts through cask-content.</p>
+  <p><strong>Process model (decided).</strong> One OS process per WASM instance, supervised by the shim the same way a container's init is. A trap or crash in one workload cannot affect another, and the shim-as-parent model and reattach logic stay unchanged.</p>
+  <p><strong>Candidate crates.</strong> <code>wasmtime</code> with its component-model and WASI 0.2 support, and <code>wasmtime-wasi</code> for the WASI implementation.</p>
+  <p><strong>Design rule.</strong> Workload kind is a manifest property, not a separate API. Clients create, start, stop, and inspect a WASM workload with the same commands as a container. Only the image kind and the backend differ.</p>
+</div>
+
+<h2 id="lifecycle">5. Container lifecycle</h2>
+<p>A container moves through a small, explicit state machine. The manager owns transitions. The shim and runtime report facts; the manager decides what they mean.</p>
+
+<figure>
+<svg viewBox="0 0 760 210" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Lifecycle states">
+  <defs>
+    <marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="var(--box-stroke)"/>
+    </marker>
+  </defs>
+  <style>
+    .sb { fill: var(--box); stroke: var(--box-stroke); stroke-width: 1.2; }
+    .sa { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.2; }
+    .st { fill: var(--text); font: 600 13px -apple-system, Segoe UI, sans-serif; }
+    .ll { stroke: var(--box-stroke); stroke-width: 1.2; fill: none; marker-end: url(#arr2); }
+    .lt { fill: var(--muted); font: 11px -apple-system, Segoe UI, sans-serif; }
+  </style>
+  <rect class="sb" x="10" y="80" width="120" height="50" rx="8"/><text class="st" x="70" y="110" text-anchor="middle">Created</text>
+  <rect class="sa" x="180" y="80" width="120" height="50" rx="8"/><text class="st" x="240" y="110" text-anchor="middle">Running</text>
+  <rect class="sb" x="350" y="20" width="120" height="50" rx="8"/><text class="st" x="410" y="50" text-anchor="middle">Paused</text>
+  <rect class="sb" x="350" y="140" width="120" height="50" rx="8"/><text class="st" x="410" y="170" text-anchor="middle">Stopping</text>
+  <rect class="sb" x="520" y="80" width="120" height="50" rx="8"/><text class="st" x="580" y="110" text-anchor="middle">Exited</text>
+  <rect class="sb" x="660" y="80" width="90" height="50" rx="8"/><text class="st" x="705" y="110" text-anchor="middle">Removed</text>
+  <path class="ll" d="M130,105 L180,105"/><text class="lt" x="155" y="98" text-anchor="middle">start</text>
+  <path class="ll" d="M240,80 L350,45"/><text class="lt" x="255" y="50" text-anchor="end">pause</text>
+  <path class="ll" d="M240,130 L380,150"/><text class="lt" x="300" y="150" text-anchor="middle">stop</text>
+  <path class="ll" d="M300,120 L520,120"/><text class="lt" x="410" y="114" text-anchor="middle">exits on its own</text>
+  <path class="ll" d="M470,150 L540,130"/><text class="lt" x="520" y="168" text-anchor="middle">exit</text>
+  <path class="ll" d="M640,105 L660,105"/><text class="lt" x="650" y="98" text-anchor="middle">rm</text>
+  <path class="ll" d="M420,70 Q350,100 280,80"/><text class="lt" x="320" y="72" text-anchor="middle">resume</text>
+</svg>
+<figcaption>Figure 2. Simplified lifecycle. Transitions are initiated by the manager and confirmed by the shim. A workload that exits on its own goes straight from Running to Exited; a stop request goes through Stopping. "Exited" keeps the exit code and logs until the container is removed.</figcaption>
+</figure>
+
+<p>Two rules keep this simple. First, a transition is only recorded as complete after the shim confirms it, so the manager never claims a container is running when it is not. Second, <em>Exited</em> is a real state rather than a deletion, so logs and exit codes survive until someone asks for them to be removed.</p>
+<p>When WebAssembly support is revived (parked, see section 4.11), it uses the same states. Pause and resume suspend and resume the instance, and a trap is recorded as an exit with a reason.</p>
+
+<h2 id="processes">6. Process and IPC model</h2>
+<table>
+  <thead><tr><th>Process</th><th>Lifetime</th><th>Runs as</th><th>Talks to</th></tr></thead>
+  <tbody>
+    <tr><td>cask (CLI)</td><td>One command</td><td>User</td><td>Manager via gRPC on Unix socket</td></tr>
+    <tr><td>cask-manager</td><td>Long-running daemon</td><td>Root or rootless user</td><td>Clients (gRPC), shims (per-container socket), state DB</td></tr>
+    <tr><td>cask-shim</td><td>Container lifetime</td><td>Same user as manager</td><td>Manager (control socket), container process (stdio, signals)</td></tr>
+    <tr><td>cask-runtime</td><td>Create/start only, then exits</td><td>Root or user namespace</td><td>Shim (via bundle and pid file)</td></tr>
+    <tr><td>cask-build</td><td>One build</td><td>User (rootless by default)</td><td>Content store (blobs), runtime (RUN steps)</td></tr>
+    <tr><td>WASM instance (per workload, parked)</td><td>Workload lifetime</td><td>Same user as shim</td><td>Shim (stdio, signals); WASI preopens for volumes</td></tr>
+    <tr><td>Container process</td><td>Workload lifetime</td><td>As configured in the bundle</td><td>Host through its namespaces</td></tr>
+  </tbody>
+</table>
+<p>Because the shim is the container's parent, the manager can crash and restart without touching any running workload. On startup the manager scans for live shims and reattaches. The manager also sets itself as a child subreaper, so if a shim dies, its container is reparented to the manager, which reaps it and records the exit code. This is the mechanism behind the survivable-daemon goal.</p>
+
+<h2 id="workspace">7. Workspace layout</h2>
+<p>A single Cargo workspace, with one crate per component so that dependency boundaries are enforced by the compiler rather than by convention.</p>
+<pre><code>cask/
+├── Cargo.toml              # workspace
+├── crates/
+│   ├── cask-core/            # shared types: IDs, digests, errors
+│   ├── cask-api/             # protobuf + generated bindings
+│   ├── cask-runtime/         # OCI runtime (namespaces, cgroups, seccomp); WASM backend parked
+│   ├── cask-shim/            # per-container supervisor
+│   ├── cask-manager/         # daemon, state, reconciliation
+│   ├── cask-build/           # Containerfile parsing, layer commit, build cache
+│   ├── cask-content/         # images, blob store, registry client
+│   ├── cask-snapshot/        # rootfs and volumes
+│   ├── cask-net/             # networking and DNS
+│   ├── cask-policy/          # security profiles, signature checks
+│   ├── cask-observe/         # logging, metrics, tracing setup
+│   └── cask/               # CLI binary
+└── whitepaper.html         # this document</code></pre>
+<p>Shared types (IDs, digests, error types) live in a small <code>cask-core</code> crate that every other crate depends on and that depends on nothing else in the workspace.</p>
+
+<h2 id="security">8. Security posture</h2>
+<ul>
+  <li><strong>Threat model.</strong> Hostile images and other local users on a shared host are in scope. Remote API clients authenticate with mutual TLS and are trusted once authenticated. Hostile remote tenants are out of scope.</li>
+  <li><strong>Rootless first.</strong> The runtime uses user namespaces so that a non-root user can run containers. Root mode is supported but not the default.</li>
+  <li><strong>Least privilege.</strong> Containers start with a reduced capability set, <code>no_new_privs</code>, and a default seccomp profile. Escalation requires an explicit flag that is recorded in the container's state.</li>
+  <li><strong>Unsafe confined.</strong> <code>unsafe</code> code is permitted only in <code>cask-runtime</code> and <code>cask-snapshot</code> syscall wrappers, and each block carries a comment stating the invariant it relies on. Other crates use <code>#![forbid(unsafe_code)]</code>.</li>
+  <li><strong>Verified content.</strong> Every blob is checked against its digest before it is stored. Signatures are checked by <code>cask-policy</code> before start. The enforcement level (none, warn, or enforce) is a policy setting, and the default is warn.</li>
+  <li><strong>Secrets.</strong> Registry credentials are kept in the OS keyring where one is available. Container secrets are mounted as read-only files, never passed as environment variables.</li>
+  <li><strong>Socket access.</strong> The manager socket is owned by the invoking user or group. Remote access requires mutual TLS.</li>
+  <li><strong>Capability-scoped WASM.</strong> A WebAssembly workload gets only the WASI capabilities its manifest grants: preopened directories, environment variables, and network access through cask-net. It has no ambient host access.</li>
+</ul>
+
+<h2 id="failure">9. Failure and recovery</h2>
+<table>
+  <thead><tr><th>Failure</th><th>Detected by</th><th>Recovery</th></tr></thead>
+  <tbody>
+    <tr><td>Manager crashes</td><td>systemd or supervisor restarts it</td><td>Reattach to live shims; reconcile state DB against shim state files. Containers orphaned while the manager is down are adopted by the user's init, so their exit codes are recorded as unknown.</td></tr>
+    <tr><td>Shim crashes</td><td>Manager heartbeat timeout</td><td>Container keeps running. Manager restarts the shim, which reattaches by PID and start time. If the container exits while no shim is attached, the manager reaps it as subreaper and records the exit code.</td></tr>
+    <tr><td>Runtime fails during create</td><td>Runtime exit status</td><td>Manager rolls back snapshot and network attachment, records a create failure</td></tr>
+    <tr><td>Blob digest mismatch</td><td>cask-content on write</td><td>Discard the download, retry from a different mirror or fail the pull</td></tr>
+    <tr><td>WASM instance traps</td><td>Runtime trap reported by wasmtime</td><td>Shim records Exited with the trap reason; manager applies the restart policy</td></tr>
+    <tr><td>Container exceeds memory limit</td><td>Kernel OOM kill, reported to the shim</td><td>Shim records Exited with reason OOM; the restart policy applies</td></tr>
+    <tr><td>Build step fails</td><td>RUN step exit status</td><td>Discard the working container and its uncommitted snapshot; stop the build and report the failing instruction. Layers committed before the failure stay in the build cache.</td></tr>
+    <tr><td>Network setup fails</td><td>cask-net error</td><td>Container stays in Created; manager retries or surfaces the error</td></tr>
+  </tbody>
+</table>
+
+<h2 id="roadmap">10. Roadmap</h2>
+<h3>Version 0 — Foundations</h3>
+<ul>
+  <li>Workspace, CI, lint and format rules, <code>cask-core</code> types, and the <code>cask-api</code> skeleton. Minimum supported kernel is 5.11.</li>
+</ul>
+<h3>Version 1 — Run one container</h3>
+<ul>
+  <li>cask-runtime can create and run a container from an OCI bundle with namespaces, cgroups v2, and seccomp.</li>
+  <li>cask-shim keeps it alive and records its exit code.</li>
+  <li>cask CLI can run a bundle directly for testing.</li>
+</ul>
+<h3>Version 2 — Images and rootfs</h3>
+<ul>
+  <li>cask-content pulls and verifies OCI images. cask-snapshot mounts them with overlayfs.</li>
+  <li>cask-build turns a simple Containerfile (FROM, RUN, COPY, ENV, CMD, ENTRYPOINT) into a new image in the content store.</li>
+</ul>
+<h3>Version 3 — The manager</h3>
+<ul>
+  <li>Daemon with state DB (forward-only migrations), reconciliation loop, restart policies, reattach on restart, and the full CLI.</li>
+</ul>
+<h3>Version 4 — Networking and policy</h3>
+<ul>
+  <li>cask-net with rootless userspace networking as the default, root-mode bridges, IPAM, port publishing, and DNS. cask-policy with signature verification and admission rules.</li>
+</ul>
+<h3>Version 5 — Observability and hardening</h3>
+<ul>
+  <li>Full tracing across processes, metrics, rootless by default, and a security review of the unsafe surface.</li>
+</ul>
+
+<h3>Version 6 — Multi-container files</h3>
+<ul>
+  <li>A declarative, compose-style file for multi-container applications, with dependency ordering and shared networks.</li>
+  <li>The manager reconciles a multi-container file the same way it reconciles a single container.</li>
+</ul>
+<h3>Version 7 — Cross-host networking and system-wide mode</h3>
+<ul>
+  <li>Overlay networking across hosts, deferred from Version 4.</li>
+  <li>An optional system-wide manager mode alongside the per-user managers, with a root-owned socket and system paths.</li>
+</ul>
+<h3>Version 8 — Scripted builds</h3>
+<ul>
+  <li>A scripted build API alongside Containerfile builds, deferred from Version 2.</li>
+</ul>
+<h3>Version 9 — Multi-node orchestration</h3>
+<ul>
+  <li>Scheduling and management across multiple hosts, built on the cross-host networking from Version 7. This is the layer above the per-host manager.</li>
+</ul>
+
+<h2 id="open">11. Decisions</h2>
+<p class="draft-note">Items marked (decided) were settled in review, and the rest of the document reflects them. Items marked (open) still need a decision.</p>
+<ol>
+  <li><strong>Runtime reuse (decided).</strong> cask-runtime is written from scratch. This gives full control of the security surface, at the cost of a longer Version 1. Wrapping <code>youki</code> or <code>crun</code> was the alternative.</li>
+  <li><strong>State store (decided).</strong> The manager's state uses SQLite via <code>rusqlite</code>. It is mature, and it is easy to inspect by hand with standard tools. Turso's Rust engine is still beta, and libSQL and redb were considered; Turso can be revisited once it matures.</li>
+  <li><strong>Single or multi-user (decided).</strong> The manager runs per user. Each user's socket and state live under their home directory, which matches the rootless-first posture. A system-wide manager was considered, and a shared mode could be added later.</li>
+  <li><strong>Compose-style files (decided).</strong> Version 1 ships single-container commands only. A declarative multi-container file is Version 6, after the manager and its reconciliation loop exist.</li>
+  <li><strong>Networking scope (decided).</strong> Version 4 is bridge-only on a single host, with IPAM, port publishing and DNS. Overlay networking across hosts is Version 7.</li>
+  <li><strong>Rootless networking (decided).</strong> Rootless containers, which are the default, use a userspace network stack (pasta from the passt project), so they need no privileges for outbound access or port forwarding. Root-mode containers use kernel bridges, veth pairs, and nftables. <code>cask-net</code> exposes one interface over both modes. The trade-offs are lower throughput for rootless containers, and no host bridge, so they reach other hosts only through published ports and the host's network. Root mode is the only path to kernel-speed networking.</li>
+  <li><strong>Shim crash behavior (decided).</strong> A shim crash does not stop its container, and containers never die with their shim by default. Container stdio goes to log files rather than pipes, so output keeps flowing without a reader. The manager sets itself as a child subreaper, so when a shim dies it adopts the container, reaps it, and records the exit code. The manager restarts the shim and reattaches using the container's PID and start time, which guards against PID reuse. If the manager is also down, the orphaned container is adopted by the user's init, and its exit code is recorded as unknown.</li>
+  <li><strong>Image signing (decided).</strong> The default policy is warn. Signatures are verified when present, a missing or invalid signature is logged as a warning, and the container still starts. Enforce is available as an opt-in, and none is not the default.</li>
+  <li><strong>Published package names (decided).</strong> Crates are published under a shared prefix, for example <code>cask-stack-cli</code>, and the installed binary stays named <code>cask</code>. Directory names are unchanged. The crates.io names <code>cask</code> and <code>cask-cli</code> are taken by unrelated projects.</li>
+  <li><strong>Build recipe format (decided).</strong> Version 2 accepts Containerfile and Dockerfile only, as Buildah does. A scripted build API is Version 8. This keeps the early parser small.</li>
+  <li><strong>Build network access (decided).</strong> Builds have no network access by default. A build requests network access explicitly, through cask-net, when a RUN step needs it, such as installing packages. Until cask-net arrives in Version 4, RUN steps have no network access.</li>
+  <li><strong>WebAssembly: WASI target (decided).</strong> The WASM backend targets WASI 0.2, the stable line with a backward-compatibility promise. WebAssembly is not on the roadmap for now, and the WASI 0.3 upgrade is taken only once it is released and stable.</li>
+  <li><strong>WebAssembly: process model (decided).</strong> One OS process per instance. A trap or crash stays contained to one workload, and the shim-as-parent model is unchanged. An in-process pool would be cheaper per workload but shares a failure domain; per-instance overhead is to be measured when WebAssembly is scheduled, and the decision revisited only if it is a real problem.</li>
+  <li><strong>WebAssembly: artifact acceptance (decided).</strong> cask-content rejects WIT-only packages at pull time. They are interface definitions, not runnable components. Only full components are stored as runnable workload artifacts.</li>
+  <li><strong>Rootless overlayfs (decided).</strong> cask-snapshot uses the kernel's overlayfs when the host allows it, and falls back to fuse-overlayfs on older or restricted kernels. The fallback is slower, and it keeps rootless containers working everywhere.</li>
+  <li><strong>Manager upgrades (decided).</strong> Containers keep running through a manager upgrade. The manager-to-shim protocol is versioned, and the manager accepts shims one version back.</li>
+  <li><strong>Garbage collection (decided).</strong> Snapshots are removed with their container. Unreferenced blobs and build cache are pruned on a schedule and capped by size, and operators can run pruning by hand.</li>
+  <li><strong>Threat model (decided).</strong> The design defends against hostile images and against other local users on a shared host. Remote API clients authenticate with mutual TLS and are trusted once authenticated. Hostile remote tenants are out of scope.</li>
+  <li><strong>Hardened default seccomp profile (decided).</strong> cask uses the OCI default seccomp profile. A stricter default is not shipped for now.</li>
+  <li><strong>Registry credentials and secrets (decided).</strong> Registry credentials use the OS keyring where one is available. Container secrets are mounted as read-only files, never passed as environment variables.</li>
+  <li><strong>Kernel floor (decided).</strong> The minimum supported Linux kernel is 5.11, which provides rootless overlayfs and cgroups v2.</li>
+  <li><strong>Testing (decided, recommended option applied).</strong> Release gates include the OCI runtime conformance suite, fuzzing of the Containerfile, manifest, and layer-unpacking parsers, and a rootless and root-mode test matrix on each supported kernel.</li>
+  <li><strong>Container log retention (decided).</strong> Container logs rotate at 10 MB, and the last 5 files are kept per container. Removing a container deletes its logs.</li>
+  <li><strong>Per-user manager service (decided).</strong> The manager is started by hand. Nothing restarts it after a crash or reboot for now, so a systemd unit or socket activation can be added later.</li>
+  <li><strong>Memory limit exceeded (decided).</strong> The kernel OOM-kills the process when it hits the cgroup limit. The shim records the exit as OOM, so the restart policy can act on it.</li>
+  <li><strong>Migration policy (decided).</strong> Schema migrations are forward-only and run automatically at manager startup. Each migration runs in a transaction, so a failure rolls back and the manager refuses to start. Running containers are unaffected, because shims don't depend on the DB. The manager backs up the DB before each migration and keeps a bounded number of recent backups. It refuses to open a schema newer than it understands. Before Version 3 ships there is no migration path: a schema change means resetting the state directory. Downgrades are handled by restoring a backup.</li>
+</ol>
+
+<footer>
+  cask whitepaper · Draft 5 · Companion to the component crates in <code>crates/</code>. This document describes intent and is expected to change as decisions are revisited.
+</footer>
+
+</div>
+</body>
+</html>
