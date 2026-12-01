@@ -16,6 +16,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use cask_content::{BlobStore, LayerRecord};
+use cask_core::Sha256Digest;
 use sha2::{Digest, Sha256};
 
 use crate::containerfile::{Form, Instruction, Step};
@@ -34,6 +35,8 @@ pub struct ImageConfig {
 /// What a successful build produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildOutput {
+    /// Digest of the base rootfs contents: the pinned base for this build.
+    pub base_digest: Sha256Digest,
     /// One layer per step that changed files, in order.
     pub layers: Vec<LayerRecord>,
     /// The image config.
@@ -174,6 +177,14 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), BuildError> {
     Ok(())
 }
 
+/// The mtime for every layer entry: SOURCE_DATE_EPOCH when it is set, otherwise 0.
+fn source_date_epoch() -> u64 {
+    std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
 /// The layer tar for the changes between two manifests. Entries are sorted, with mtime 0
 /// and root ownership, so the same changes give the same bytes.
 fn layer_tar(before: &Manifest, after: &Manifest, root: &Path) -> Result<Vec<u8>, BuildError> {
@@ -199,7 +210,7 @@ fn layer_tar(before: &Manifest, after: &Manifest, root: &Path) -> Result<Vec<u8>
     records.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, entry) in records {
         let mut header = tar::Header::new_gnu();
-        header.set_mtime(0);
+        header.set_mtime(source_date_epoch());
         header.set_uid(0);
         header.set_gid(0);
         match entry {
@@ -287,6 +298,10 @@ pub fn build(
     if work.exists() {
         fs::remove_dir_all(&work).map_err(|e| io_err("remove", &work, e))?;
     }
+    // Pin the base by content: the digest of its tree, as a single layer.
+    let base_manifest = manifest(base)?;
+    let base_tar = layer_tar(&Manifest::new(), &base_manifest, base)?;
+    let base_digest = Sha256Digest::from_bytes(Sha256::digest(&base_tar).into());
     copy_tree(base, &work)?;
 
     let mut config = ImageConfig::default();
@@ -333,7 +348,11 @@ pub fn build(
         }
     }
     let _ = fs::remove_dir_all(&work);
-    Ok(BuildOutput { layers, config })
+    Ok(BuildOutput {
+        base_digest,
+        layers,
+        config,
+    })
 }
 
 fn form_args(form: &Form) -> Vec<String> {
