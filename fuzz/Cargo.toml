@@ -1,0 +1,40 @@
+[package]
+name = "cask-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+cask-build = { path = "../crates/cask-build" }
+cask-content = { path = "../crates/cask-content" }
+flate2 = "1"
+libfuzzer-sys = "0.4"
+tempfile = "3"
+zstd = "0.13"
+
+# A separate workspace: cargo-fuzz builds it with nightly, and the main workspace excludes it.
+[workspace]
+
+[[bin]]
+name = "containerfile"
+path = "fuzz_targets/containerfile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layers"
+path = "fuzz_targets/layers.rs"
+test = false
+doc = false
+bench = false
