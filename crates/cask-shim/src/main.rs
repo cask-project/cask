@@ -58,7 +58,10 @@ fn main() -> std::process::ExitCode {
 
             // Capture the host IDs before unsharing: they read as overflow IDs afterwards.
             let (uid, gid) = (getuid().as_raw(), getgid().as_raw());
-            unshare_namespaces(&[User, Pid, Mount, Uts, Ipc, Network])?;
+            // No mount namespace here. unshare(CLONE_NEWNS) would move the shim into it,
+            // and the container's pivot_root would then detach the shim's own root.
+            // The container process unshares its mount namespace itself.
+            unshare_namespaces(&[User, Pid, Uts, Ipc, Network])?;
             map_rootless_ids(uid, gid)?;
 
             let stdout = open_log(&root, &id, "stdout")?;
@@ -100,6 +103,8 @@ fn main() -> std::process::ExitCode {
                 .write(true)
                 .open(state::fifo_path(&root, &id))?;
 
+            // The container gets its own mount namespace, so the pivot does not reach the shim.
+            unshare_namespaces(&[Mount])?;
             pivot_into_rootfs(&bundle.rootfs(), &bind_mounts(&bundle))?;
             if let Some(name) = bundle.spec().hostname().as_ref() {
                 sethostname(name)?;
