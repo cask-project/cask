@@ -18,12 +18,14 @@ fn base_rootfs(dir: &Path) -> PathBuf {
     root
 }
 
-/// The cask-shim binary, next to the test binary's target directory.
+/// The cask-shim binary in the workspace target directory. `cargo build --workspace`
+/// puts it there. The test binary's own path does not reliably lead back to that directory.
 #[cfg(target_os = "linux")]
 fn shim() -> PathBuf {
-    let exe = std::env::current_exe().expect("current exe");
-    let debug = exe.parent().and_then(Path::parent).expect("target/debug");
-    let shim = debug.join("cask-shim");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    let shim = target.join("debug/cask-shim");
     assert!(
         shim.is_file(),
         "build the workspace first: {} is missing",
