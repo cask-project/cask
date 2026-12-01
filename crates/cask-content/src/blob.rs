@@ -122,7 +122,7 @@ impl BlobStore {
             if *expected != actual {
                 let _ = fs::remove_file(&temp);
                 return Err(BlobError::DigestMismatch {
-                    expected: expected.clone(),
+                    expected: *expected,
                     actual,
                 });
             }
@@ -141,7 +141,7 @@ impl BlobStore {
     pub fn open_blob(&self, digest: &Sha256Digest) -> Result<File, BlobError> {
         let path = self.blob_path(digest);
         File::open(&path).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => BlobError::NotFound(digest.clone()),
+            io::ErrorKind::NotFound => BlobError::NotFound(*digest),
             _ => io_err("open", &path, e),
         })
     }
@@ -208,7 +208,6 @@ mod tests {
             .map(|_| {
                 let store = Arc::clone(&store);
                 let data = data.clone();
-                let want = want.clone();
                 thread::spawn(move || store.write_verified(&data[..], Some(&want)))
             })
             .collect();
