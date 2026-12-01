@@ -14,6 +14,8 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+pub mod backend;
+
 use cask_content::Compression;
 use cask_core::Sha256Digest;
 use sha2::{Digest, Sha256};
