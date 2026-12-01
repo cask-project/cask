@@ -69,16 +69,6 @@ fn main() -> std::process::ExitCode {
             // Validate before any namespace is created.
             let bundle = Bundle::load(&record.bundle)?;
 
-            // Capture the host IDs before unsharing: they read as overflow IDs afterwards.
-            let (uid, gid) = (getuid().as_raw(), getgid().as_raw());
-            // No mount namespace here. unshare(CLONE_NEWNS) would move the shim into it,
-            // and the container's pivot_root would then detach the shim's own root.
-            // The container process unshares its mount namespace itself.
-            unshare_namespaces(&[User, Pid, Uts, Ipc, Network])?;
-            map_rootless_ids(uid, gid)?;
-
-            let stdout = open_log(&root, &id, "stdout")?;
-            let stderr = open_log(&root, &id, "stderr")?;
             // Apply the bundle's resource limits. The shim joins the cgroup before it
             // spawns the container, so the container inherits it.
             let cgroup = match bundle
@@ -100,6 +90,16 @@ fn main() -> std::process::ExitCode {
                 None => None,
             };
 
+            // Capture the host IDs before unsharing: they read as overflow IDs afterwards.
+            let (uid, gid) = (getuid().as_raw(), getgid().as_raw());
+            // No mount namespace here. unshare(CLONE_NEWNS) would move the shim into it,
+            // and the container's pivot_root would then detach the shim's own root.
+            // The container process unshares its mount namespace itself.
+            unshare_namespaces(&[User, Pid, Uts, Ipc, Network])?;
+            map_rootless_ids(uid, gid)?;
+
+            let stdout = open_log(&root, &id, "stdout")?;
+            let stderr = open_log(&root, &id, "stderr")?;
             let exe = match std::env::current_exe() {
                 Ok(e) => e,
                 Err(e) => {
