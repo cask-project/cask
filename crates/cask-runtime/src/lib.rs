@@ -3,6 +3,8 @@
 
 pub mod bundle;
 pub mod namespaces;
+pub mod rootfs;
 
 pub use bundle::{Bundle, BundleError};
 pub use namespaces::{NamespaceError, NamespaceKind};
+pub use rootfs::{BindMount, RootfsError, pivot_into_rootfs};
