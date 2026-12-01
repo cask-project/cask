@@ -162,3 +162,54 @@ fn the_first_instruction_must_be_from() {
     .unwrap_err();
     assert!(matches!(err, BuildError::MissingFrom), "{err:?}");
 }
+
+/// Builds with no RUN step, so it runs on every platform. The same inputs in two
+/// different directories give the same digests, and changing one file changes only
+/// the layer that holds it.
+#[test]
+fn the_same_inputs_give_the_same_digests_in_different_directories() {
+    let run = |label: &str, app: &str| {
+        let work = tempfile::tempdir().unwrap();
+        let base = base_rootfs(work.path());
+        let context = work.path().join(format!("context-{label}"));
+        fs::create_dir_all(&context).unwrap();
+        fs::write(context.join("app.txt"), app).unwrap();
+        fs::write(context.join("other.txt"), "stable").unwrap();
+        let store = BlobStore::open(work.path().join("blobs")).unwrap();
+        let steps = parse(
+            "FROM base\nCOPY app.txt /srv/app.txt\nCOPY other.txt /srv/other.txt\nENV MODE=fixed\n",
+        )
+        .unwrap();
+        let out = build(
+            &steps,
+            &base,
+            &context,
+            &store,
+            &work.path().join("state"),
+            Path::new("/nonexistent"),
+        )
+        .unwrap();
+        (out, work)
+    };
+    let (first, _a) = run("a", "same content");
+    let (second, _b) = run("b", "same content");
+    assert_eq!(
+        first, second,
+        "identical inputs must give identical layers, base digest and config"
+    );
+
+    let (changed, _c) = run("c", "different content");
+    assert_eq!(
+        changed.base_digest, first.base_digest,
+        "the base is unchanged"
+    );
+    assert_eq!(changed.layers.len(), first.layers.len());
+    assert_ne!(
+        changed.layers[0].digest, first.layers[0].digest,
+        "the changed file's layer changes"
+    );
+    assert_eq!(
+        changed.layers[1].digest, first.layers[1].digest,
+        "other layers stay the same"
+    );
+}
