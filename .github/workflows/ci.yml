@@ -45,4 +45,4 @@ jobs:
           # cgroup root. Its child cgroup is removed when it finishes.
           cargo test -p cask-runtime --test cgroups --locked --no-run
           bin=$(find target/debug/deps -maxdepth 1 -name 'cgroups-*' -type f -perm -u+x | head -n 1)
-          sudo -E env CASK_CGROUP_TEST=1 CASK_CGROUP_PARENT=/sys/fs/cgroup "$bin"
+          sudo env CASK_CGROUP_TEST=1 CASK_CGROUP_PARENT=/sys/fs/cgroup "$bin"
