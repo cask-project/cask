@@ -88,6 +88,17 @@ fn make_bundle(dir: &Path, args: &[&str]) -> PathBuf {
     dir.to_path_buf()
 }
 
+/// Describes a container's state and logs, for a failure message.
+fn dump(root: &Path, id: &str) -> String {
+    let dir = state::container_dir(root, id);
+    let mut out = String::new();
+    for name in ["state.json", "shim.log", "stdout.log", "stderr.log"] {
+        let text = fs::read_to_string(dir.join(name)).unwrap_or_else(|e| format!("<{e}>"));
+        out.push_str(&format!("--- {name} ---\n{text}\n"));
+    }
+    out
+}
+
 fn wait_for(root: &Path, id: &str, want: Status) {
     let deadline = Instant::now() + WAIT;
     loop {
@@ -98,7 +109,8 @@ fn wait_for(root: &Path, id: &str, want: Status) {
         }
         assert!(
             Instant::now() < deadline,
-            "container {id} did not reach {want:?}"
+            "container {id} did not reach {want:?}\n{}",
+            dump(root, id)
         );
         thread::sleep(Duration::from_millis(50));
     }

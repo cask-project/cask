@@ -210,7 +210,14 @@ impl RuntimeBackend for Runtime {
             .arg(id)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            // The shim's own errors go to shim.log, so a failed setup is visible.
+            .stderr(
+                open_log(&self.root, id, "shim").map_err(|source| ContainerError::Io {
+                    op: "open",
+                    path: state::log_path(&self.root, id, "shim"),
+                    source,
+                })?,
+            )
             .spawn()
             .map_err(|source| ContainerError::Io {
                 op: "spawn shim",
