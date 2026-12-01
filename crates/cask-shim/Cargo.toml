@@ -5,5 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[target.'cfg(target_os = "linux")'.dependencies]
+cask-runtime = { path = "../cask-runtime" }
+nix = { version = "0.32", features = ["hostname", "process"] }
+
 [lints]
 workspace = true

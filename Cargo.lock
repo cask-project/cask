@@ -94,6 +94,7 @@ dependencies = [
  "nix",
  "oci-spec",
  "seccompiler",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -102,6 +103,10 @@ dependencies = [
 [[package]]
 name = "cask-shim"
 version = "0.1.0"
+dependencies = [
+ "cask-runtime",
+ "nix",
+]
 
 [[package]]
 name = "cask-snapshot"
