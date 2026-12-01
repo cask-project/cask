@@ -100,32 +100,75 @@ fn to_caps(
     Ok(out)
 }
 
+/// The OCI default capability set, used when the bundle sets none.
+pub const DEFAULT_CAPABILITIES: [&str; 14] = [
+    "CAP_CHOWN",
+    "CAP_DAC_OVERRIDE",
+    "CAP_FSETID",
+    "CAP_FOWNER",
+    "CAP_MKNOD",
+    "CAP_NET_RAW",
+    "CAP_SETGID",
+    "CAP_SETUID",
+    "CAP_SETFCAP",
+    "CAP_SETPCAP",
+    "CAP_NET_BIND_SERVICE",
+    "CAP_SYS_CHROOT",
+    "CAP_KILL",
+    "CAP_AUDIT_WRITE",
+];
+
+/// Parses capability names such as `CAP_CHOWN` into `caps` values.
+fn parse_caps(names: &[&str]) -> Result<CapsHashSet, ProcessError> {
+    names
+        .iter()
+        .map(|n| {
+            Capability::from_str(n).map_err(|_| ProcessError::UnknownCapability((*n).to_owned()))
+        })
+        .collect()
+}
+
 /// Sets the process's capability sets from the bundle.
-///
-/// Bounding caps not listed are dropped. Permitted, effective and inheritable are
-/// then set. Ambient caps are raised one at a time, which requires them to be in
-/// both permitted and inheritable.
 pub fn set_capabilities(caps: &LinuxCapabilities) -> Result<(), ProcessError> {
-    let bounding = to_caps(caps.bounding())?;
+    apply_cap_sets(
+        &to_caps(caps.bounding())?,
+        &to_caps(caps.permitted())?,
+        &to_caps(caps.effective())?,
+        &to_caps(caps.inheritable())?,
+        &to_caps(caps.ambient())?,
+    )
+}
+
+/// Sets every capability set to the OCI default, used when the bundle has no `capabilities`.
+pub fn apply_default_capabilities() -> Result<(), ProcessError> {
+    let set = parse_caps(&DEFAULT_CAPABILITIES)?;
+    apply_cap_sets(&set, &set, &set, &CapsHashSet::new(), &CapsHashSet::new())
+}
+
+/// Applies the five capability sets. Bounding caps outside `bounding` are dropped.
+/// Effective is set before permitted: capset requires effective to be a subset of
+/// permitted, and the caps crate writes the current effective set with each change.
+/// Ambient caps are raised one at a time, which requires them to be in both permitted
+/// and inheritable.
+fn apply_cap_sets(
+    bounding: &CapsHashSet,
+    permitted: &CapsHashSet,
+    effective: &CapsHashSet,
+    inheritable: &CapsHashSet,
+    ambient: &CapsHashSet,
+) -> Result<(), ProcessError> {
     for cap in caps::all() {
         if !bounding.contains(&cap) {
             caps::drop(None, CapSet::Bounding, cap).map_err(|e| caps_err("drop bounding", e))?;
         }
     }
-    // capset writes all three sets at once and requires effective to be a subset
-    // of permitted. The caps crate keeps the other sets unchanged, so set
-    // effective before permitted: shrinking permitted first would leave the
-    // old, larger effective set outside it.
-    let effective = to_caps(caps.effective())?;
-    caps::set(None, CapSet::Effective, &effective).map_err(|e| caps_err("set effective", e))?;
-    let permitted = to_caps(caps.permitted())?;
-    caps::set(None, CapSet::Permitted, &permitted).map_err(|e| caps_err("set permitted", e))?;
-    let inheritable = to_caps(caps.inheritable())?;
-    caps::set(None, CapSet::Inheritable, &inheritable)
+    caps::set(None, CapSet::Effective, effective).map_err(|e| caps_err("set effective", e))?;
+    caps::set(None, CapSet::Permitted, permitted).map_err(|e| caps_err("set permitted", e))?;
+    caps::set(None, CapSet::Inheritable, inheritable)
         .map_err(|e| caps_err("set inheritable", e))?;
     caps::clear(None, CapSet::Ambient).map_err(|e| caps_err("clear ambient", e))?;
-    for cap in to_caps(caps.ambient())? {
-        caps::raise(None, CapSet::Ambient, cap).map_err(|e| caps_err("raise ambient", e))?;
+    for cap in ambient {
+        caps::raise(None, CapSet::Ambient, *cap).map_err(|e| caps_err("raise ambient", e))?;
     }
     Ok(())
 }
@@ -181,8 +224,9 @@ pub fn set_identity(process: &Process) -> Result<(), ProcessError> {
 /// capabilities, `no_new_privs`, then the baseline seccomp filter.
 pub fn prepare(process: &Process) -> Result<(), ProcessError> {
     set_identity(process)?;
-    if let Some(caps) = process.capabilities() {
-        set_capabilities(caps)?;
+    match process.capabilities() {
+        Some(caps) => set_capabilities(caps)?,
+        None => apply_default_capabilities()?,
     }
     set_no_new_privs()?;
     apply_baseline_seccomp()
