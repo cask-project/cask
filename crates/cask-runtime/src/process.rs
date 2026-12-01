@@ -176,13 +176,10 @@ const CLONE_NAMESPACE_FLAGS: u64 = (libc::CLONE_NEWNS
     | libc::CLONE_NEWCGROUP) as u64;
 
 /// Installs the default seccomp filter, from the moby default profile (whitepaper
-/// section 11). Two filters are stacked:
-/// - `clone3` returns ENOSYS, so glibc falls back to `clone`, as the OCI profile does.
-/// - An allowlist with EPERM for everything else. `clone` is allowed only without
-///   namespace flags. `personality` and `socket` are allowed for the listed arguments.
-///
-/// Capability-gated entries (mount, bpf, ptrace and the rest) are not allowed, because
-/// containers do not get those capabilities by default.
+/// section 11). One filter: syscalls on the allowlist are allowed, `clone` only without
+/// namespace flags, `personality` and `socket` for the listed arguments, and
+/// everything else returns EPERM. `clone3` returns ENOSYS, as the OCI profile does, so
+/// glibc falls back to `clone`.
 pub fn apply_default_seccomp() -> Result<(), ProcessError> {
     let (allowed, arch) = if cfg!(target_arch = "x86_64") {
         (crate::seccomp_default::X86_64_ALLOWED, TargetArch::x86_64)
@@ -192,13 +189,12 @@ pub fn apply_default_seccomp() -> Result<(), ProcessError> {
         return Err(ProcessError::UnsupportedArch(std::env::consts::ARCH));
     };
 
-    // An empty rule chain allows the syscall for any arguments. clone3 is not on the
-    // list, so it gets EPERM. The OCI profile returns ENOSYS instead. Stacking a second
-    // ENOSYS filter for clone3 broke container startup (SIGSEGV), so that is not used.
+    // An empty rule chain allows the syscall for any arguments.
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     for (_, nr) in allowed {
         rules.insert(*nr, Vec::new());
     }
+    rules.insert(libc::SYS_clone3, Vec::new());
     rules.insert(
         libc::SYS_clone,
         vec![one_arg_rule(
@@ -219,12 +215,22 @@ pub fn apply_default_seccomp() -> Result<(), ProcessError> {
     ])?);
     rules.insert(libc::SYS_socket, socket);
 
-    install_filter(
+    let filter = SeccompFilter::new(
         rules,
         SeccompAction::Errno(libc::EPERM as u32),
         SeccompAction::Allow,
         arch,
     )
+    .map_err(|e| ProcessError::Seccomp(e.to_string()))?;
+    let mut program: seccompiler::BpfProgram = filter
+        .try_into()
+        .map_err(|e: seccompiler::BackendError| ProcessError::Seccomp(e.to_string()))?;
+    set_on_match_return(
+        &mut program,
+        libc::SYS_clone3,
+        libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32,
+    )?;
+    apply_filter(&program).map_err(|e| ProcessError::Seccomp(e.to_string()))
 }
 
 /// One rule per value, each comparing argument 0 for equality.
@@ -242,19 +248,30 @@ fn one_arg_rule(op: SeccompCmpOp, value: u64) -> Result<SeccompRule, ProcessErro
     SeccompRule::new(vec![cond]).map_err(|e| ProcessError::Seccomp(e.to_string()))
 }
 
-/// Builds one seccomp filter from `rules` and installs it.
-fn install_filter(
-    rules: BTreeMap<i64, Vec<SeccompRule>>,
-    mismatch: SeccompAction,
-    matched: SeccompAction,
-    arch: TargetArch,
+/// Replaces the on-match return of one syscall whose rule chain is empty. seccompiler
+/// emits such a chain as: JEQ nr, JA 1, JA 2, RET match, RET mismatch. Only the RET
+/// match changes, so the rest of the filter is left as built.
+fn set_on_match_return(
+    program: &mut seccompiler::BpfProgram,
+    nr: i64,
+    ret: u32,
 ) -> Result<(), ProcessError> {
-    let filter = SeccompFilter::new(rules, mismatch, matched, arch)
-        .map_err(|e| ProcessError::Seccomp(e.to_string()))?;
-    let program: seccompiler::BpfProgram = filter
-        .try_into()
-        .map_err(|e: seccompiler::BackendError| ProcessError::Seccomp(e.to_string()))?;
-    apply_filter(&program).map_err(|e| ProcessError::Seccomp(e.to_string()))
+    let jeq = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+    let ret_k = (libc::BPF_RET | libc::BPF_K) as u16;
+    let nr = u32::try_from(nr)
+        .map_err(|_| ProcessError::Seccomp("syscall number out of range".into()))?;
+    let pos = program
+        .iter()
+        .position(|ins| ins.code == jeq && ins.k == nr)
+        .ok_or_else(|| ProcessError::Seccomp(format!("syscall {nr} not in the filter")))?;
+    let on_match = program
+        .get_mut(pos + 3)
+        .filter(|ins| ins.code == ret_k)
+        .ok_or_else(|| {
+            ProcessError::Seccomp(format!("unexpected filter layout for syscall {nr}"))
+        })?;
+    on_match.k = ret;
+    Ok(())
 }
 
 /// Sets the group and user IDs to the bundle's values. A change of uid is applied
