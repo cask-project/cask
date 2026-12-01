@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 oci-spec = "0.10"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 
@@ -14,7 +15,7 @@ thiserror = "2"
 caps = "0.5"
 libc = "0.2"
 seccompiler = "0.5"
-nix = { version = "0.32", features = ["sched", "user", "hostname", "mount", "fs"] }
+nix = { version = "0.32", features = ["sched", "user", "hostname", "mount", "fs", "signal"] }
 
 [dev-dependencies]
 tempfile = "3"
