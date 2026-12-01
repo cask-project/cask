@@ -13,15 +13,28 @@
 //! Linux only. Exit codes: 0 when the container exits 0 or the shim finishes,
 //! 1 on error.
 
+/// Moves the shim back out of the container cgroup, then removes the cgroup.
+#[cfg(target_os = "linux")]
+fn release_cgroup(cgroup: Option<(cask_runtime::Cgroup, std::path::PathBuf)>) {
+    if let Some((cg, parent)) = cgroup {
+        let _ = std::fs::write(
+            parent.join("cgroup.procs"),
+            nix::unistd::getpid().to_string(),
+        );
+        let _ = cg.remove();
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    use cask_runtime::Bundle;
+    use cask_runtime::cgroups::current_cgroup_dir;
     use cask_runtime::container::{bind_mounts, open_log, protections_from_spec};
     use cask_runtime::namespaces::NamespaceKind::{Ipc, Mount, Network, Pid, User, Uts};
     use cask_runtime::namespaces::{map_rootless_ids, unshare_namespaces};
     use cask_runtime::process::prepare_and_exec;
     use cask_runtime::rootfs::pivot_into_rootfs;
     use cask_runtime::state::{self, Status};
+    use cask_runtime::{Bundle, Cgroup, CgroupLimits};
     use nix::unistd::{getgid, getpid, getuid, sethostname};
     use std::fs::OpenOptions;
     use std::io::Read;
@@ -54,7 +67,28 @@ fn main() -> std::process::ExitCode {
         "run" => {
             let record = state::read(&root, &id)?;
             // Validate before any namespace is created.
-            Bundle::load(&record.bundle)?;
+            let bundle = Bundle::load(&record.bundle)?;
+
+            // Apply the bundle's resource limits. The shim joins the cgroup before it
+            // spawns the container, so the container inherits it.
+            let cgroup = match bundle
+                .spec()
+                .linux()
+                .as_ref()
+                .and_then(|l| l.resources().as_ref())
+            {
+                Some(resources) => {
+                    let limits = CgroupLimits::from_resources(resources);
+                    let parent = match std::env::var_os("CASK_CGROUP_PARENT") {
+                        Some(p) => PathBuf::from(p),
+                        None => current_cgroup_dir()?,
+                    };
+                    let cg = Cgroup::create(&parent, &format!("cask-{id}"), &limits)?;
+                    cg.add_pid(getpid().as_raw() as u32)?;
+                    Some((cg, parent))
+                }
+                None => None,
+            };
 
             // Capture the host IDs before unsharing: they read as overflow IDs afterwards.
             let (uid, gid) = (getuid().as_raw(), getgid().as_raw());
@@ -66,7 +100,13 @@ fn main() -> std::process::ExitCode {
 
             let stdout = open_log(&root, &id, "stdout")?;
             let stderr = open_log(&root, &id, "stderr")?;
-            let exe = std::env::current_exe()?;
+            let exe = match std::env::current_exe() {
+                Ok(e) => e,
+                Err(e) => {
+                    release_cgroup(cgroup);
+                    return Err(e.into());
+                }
+            };
             // The child is PID 1 in the new PID namespace, and it inherits the mount and user namespaces.
             let mut child = Command::new(exe)
                 .arg("entry")
@@ -85,7 +125,9 @@ fn main() -> std::process::ExitCode {
             record.status = Status::Created;
             state::write(&root, &record)?;
 
-            let status = child.wait()?;
+            let waited = child.wait();
+            release_cgroup(cgroup);
+            let status = waited?;
             let mut record = state::read(&root, &id)?;
             record.status = Status::Stopped;
             record.exit_code = status.code();
@@ -128,6 +170,16 @@ fn main() -> std::process::ExitCode {
         }
         _ => Ok(ExitCode::from(2)),
     })();
+
+    // A failed run must not leave create waiting for a status that never comes.
+    if let (Err(_), "run") = (&result, verb.as_str()) {
+        if let Ok(mut record) = state::read(&root, &id) {
+            if record.status != Status::Stopped {
+                record.status = Status::Stopped;
+                let _ = state::write(&root, &record);
+            }
+        }
+    }
 
     match result {
         Ok(code) => code,
