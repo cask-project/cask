@@ -2,9 +2,11 @@
 //! (whitepaper section 4.1). Syscall wrappers that need `unsafe` will live under `sys`.
 
 pub mod bundle;
+pub mod cgroups;
 pub mod namespaces;
 pub mod rootfs;
 
 pub use bundle::{Bundle, BundleError};
+pub use cgroups::{Cgroup, CgroupError, CgroupLimits};
 pub use namespaces::{NamespaceError, NamespaceKind};
 pub use rootfs::{BindMount, RootfsError, pivot_into_rootfs};
