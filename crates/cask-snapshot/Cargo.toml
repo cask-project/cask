@@ -21,6 +21,11 @@ nix = { version = "0.32", features = ["mount", "user", "sched"] }
 tempfile = "3"
 
 [[test]]
+name = "backend"
+path = "tests/backend.rs"
+harness = false
+
+[[test]]
 name = "overlay"
 path = "tests/overlay.rs"
 harness = false
