@@ -36,6 +36,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Unsafe-code rule
         run: bash scripts/check-unsafe.sh
+      - name: Guest kernel floor
+        run: bash scripts/check-guest-kernel.sh
+      - name: Guest init builds reproducibly
+        run: bash scripts/build-guest-init.sh
       - name: Build
         run: cargo build --workspace --locked
       - name: Test

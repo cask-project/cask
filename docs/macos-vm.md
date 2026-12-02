@@ -69,16 +69,69 @@ codesign --force --sign - --entitlements hv.entitlements spike
 
 Without it, the VM does not start.
 
+## Guest kernel and init (V1.5-3)
+
+**Kernel: libkrunfw, bundled with the binary.** The guest kernel is the one libkrunfw provides
+(Linux 6.12.115, see `guest/kernel.lock`). cask bundles libkrunfw next to the binary, so no kernel
+is built on macOS. `scripts/check-guest-kernel.sh` fails CI if the recorded kernel is older than
+5.11, the floor for Version 1. Building a cask-specific kernel is left for later. It would only be
+needed for a kernel option libkrunfw does not provide.
+
+**Init: written in Rust, in `guest/init`.** The init runs as PID 1 in the guest. It connects to the
+host over vsock, reads the bundle's process configuration, mounts the requested filesystems, runs
+the entrypoint with its user, working directory and environment, and reports `exit N` over the
+same connection. The issue asks us to choose between libkrun's own init and one we write. We chose
+our own, because the exit status has to come back over vsock with the bundle's configuration. The
+spike did not evaluate libkrun's init in depth, so this choice rests on that requirement.
+
+The init is `no_std` and makes raw aarch64 Linux system calls, so it links without libc. The
+memory functions the compiler needs are defined in the crate. `scripts/build-guest-init.sh` builds
+it twice from the pinned toolchain and fails if the two builds differ, so the same inputs give the
+same image hash.
+
+Protocol, host to guest: newline-terminated records ending with `end`. Each record is `arg=`,
+`env=`, `cwd=`, `uid=`, `gid=` or `mount=TYPE TARGET`. Protocol, guest to host: `exit N`, where
+N is 128 plus the signal number if the entrypoint was killed by a signal, or `error WHAT [ERRNO]`
+if the init could not run it.
+
+Findings from running it:
+
+- libkrun maps `/proc` and `/sys` before the init runs, so mounting them again returns EBUSY. The
+  init treats EBUSY as already mounted.
+- `setgroups(2)` returned EFAULT on the guest kernel, even with a valid one-entry list. The init
+  does not call it. PID 1 has no supplementary groups, and `setuid` and `setgid` change only the
+  primary identity, so there is nothing to drop. This is worth a closer look before
+  supplementary groups are configurable.
+- libkrun ends the host process when the VM stops, so the host harness exits as soon as it
+  receives `exit N`.
+
+## Boot time
+
+The target is one second. `scripts/run-guest.sh` runs the entrypoint in the guest and prints the
+time from the start of `krun_start_enter` to the `exit` report. Five runs on macOS 27.2.1, Apple
+silicon, with the Alpine 3.24.4 aarch64 minirootfs and `/bin/echo` as the entrypoint:
+
+| Run | Time to exit report |
+|---|---|
+| 1 | 0.156 s |
+| 2 | 0.162 s |
+| 3 | 0.141 s |
+| 4 | 0.165 s |
+| 5 | 0.162 s |
+
+Median 0.162 s, well inside the one-second target. This measures the VM start, the init, and the
+entrypoint. It does not include building the init or the host harness.
+
 ## Findings and open questions
 
-- **libkrunfw must be found in the working directory.** `krun_start_enter` failed with
-  `Couldn't find or load libkrunfw.5.dylib` with the library on `DYLD_LIBRARY_PATH` and
-  `DYLD_FALLBACK_LIBRARY_PATH`. It worked once a copy sat in the working directory. Plain
-  `dlopen` of the same file works, so the lookup in libkrun differs from dyld's. V1.5-2 (preflight)
-  must place libkrunfw where libkrun finds it. Whether to bundle libkrunfw with the cask binary
-  is an open question for V1.5-3.
-- **The guest kernel is libkrunfw's (6.12.115).** V1.5-3 decides whether cask builds its own guest
-  kernel and init image. The spike does not settle that.
+- **libkrunfw must be found in the working directory (decided: bundle it).** `krun_start_enter`
+  failed with `Couldn't find or load libkrunfw.5.dylib` with the library on `DYLD_LIBRARY_PATH`
+  and `DYLD_FALLBACK_LIBRARY_PATH`. It worked once a copy sat in the working directory. Plain
+  `dlopen` of the same file works, so the lookup in libkrun differs from dyld's. V1.5-3 bundles
+  libkrunfw with the cask binary, which satisfies this. Where the bundle places it is decided in
+  the macOS packaging ticket (V1.5-10).
+- **The guest kernel is libkrunfw's (6.12.115), and cask does not build its own (V1.5-3).** See
+  the section above.
 - **The guest runs a rootfs directory, not a disk image.** `krun_set_root` takes a directory. The
   VM rootfs transport in V1.5-4 has to decide how a bundle's rootfs reaches the guest.
 - **Console output works too.** Without the vsock mapping, the guest's `uname -a` output appears
