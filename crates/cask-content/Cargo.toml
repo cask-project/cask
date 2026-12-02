@@ -18,6 +18,7 @@ ureq = "2"
 zstd = "0.13"
 
 [dev-dependencies]
+tar = "0.4"
 tempfile = "3"
 
 [lints]

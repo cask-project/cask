@@ -13,13 +13,18 @@
 //! 1 on a cask error, 2 on usage errors.
 
 mod build;
+#[cfg(target_os = "linux")]
+mod image_run;
+mod pull;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("build") {
-        return build::run(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("build") => return build::run(&args[1..]),
+        Some("pull") => return pull::run(&args[1..]),
+        _ => {}
     }
     container_main()
 }
@@ -90,22 +95,54 @@ fn container_main() -> ExitCode {
 
     let outcome: Result<ExitCode, String> = match verb.as_str() {
         "run" => (|| {
-            let bundle = tail
-                .iter()
-                .position(|a| a == "--bundle")
-                .and_then(|p| tail.get(p + 1))
-                .ok_or("run needs --bundle DIR")?;
             let detach = tail.iter().any(|a| a == "--detach");
             let id = ContainerId::new_random()
                 .map_err(|e| e.to_string())?
                 .to_string();
+            // --image runs a snapshot over an image; --bundle runs a bundle as it is.
+            let image = tail
+                .iter()
+                .position(|a| a == "--image")
+                .and_then(|p| tail.get(p + 1));
+            let bundle_dir: PathBuf;
+            #[cfg(target_os = "linux")]
+            let mut mounted = None;
+            match image {
+                #[cfg(target_os = "linux")]
+                Some(image) => {
+                    let extra: Vec<String> = tail
+                        .iter()
+                        .position(|a| a == "--")
+                        .map(|p| tail[p + 1..].to_vec())
+                        .unwrap_or_default();
+                    let prepared =
+                        image_run::prepare(&root, &build::store_root(None), image, &extra, &id)?;
+                    bundle_dir = prepared.bundle.clone();
+                    mounted = Some(prepared);
+                }
+                #[cfg(not(target_os = "linux"))]
+                Some(_) => return Err("run --image needs Linux".into()),
+                None => {
+                    bundle_dir = PathBuf::from(
+                        tail.iter()
+                            .position(|a| a == "--bundle")
+                            .and_then(|p| tail.get(p + 1))
+                            .ok_or("run needs --bundle DIR or --image REF")?,
+                    );
+                }
+            }
             let rt = Runtime::new(&root).map_err(|e| e.to_string())?;
-            rt.create(&id, Path::new(bundle))
-                .map_err(|e| e.to_string())?;
+            rt.create(&id, &bundle_dir).map_err(|e| e.to_string())?;
             rt.start(&id).map_err(|e| e.to_string())?;
 
             if detach {
                 println!("{id}");
+                #[cfg(target_os = "linux")]
+                {
+                    if let Some(prepared) = mounted {
+                        prepared.keep_mounted();
+                    }
+                }
                 return Ok(ExitCode::SUCCESS);
             }
             let code = wait_stopped(&root, &id)?;

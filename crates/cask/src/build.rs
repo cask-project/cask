@@ -86,14 +86,7 @@ fn build(args: &[String]) -> Result<(), Failure> {
     let steps = parse(&text).map_err(|e| Failure::Failed(format!("{}: {e}", recipe.display())))?;
     let total = steps.len();
 
-    let store_root = store_dir
-        .or_else(|| env::var_os("CASK_STORE").map(PathBuf::from))
-        .unwrap_or_else(|| {
-            env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_default()
-                .join(".cask/store")
-        });
+    let store_root = store_root(store_dir);
     let store = BlobStore::open(&store_root).map_err(failed)?;
     let refs = RefStore::open(&store_root).map_err(failed)?;
     let state = store_root.join("build-state");
@@ -178,6 +171,18 @@ fn explain(error: &BuildError, steps: &[Step]) -> String {
         Some(step) => format!("{error}\n  failed instruction: {}", step.instruction),
         None => error.to_string(),
     }
+}
+
+/// The content store: `--store`, then `$CASK_STORE`, then `~/.cask/store`.
+pub fn store_root(explicit: Option<PathBuf>) -> PathBuf {
+    explicit
+        .or_else(|| env::var_os("CASK_STORE").map(PathBuf::from))
+        .unwrap_or_else(|| {
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join(".cask/store")
+        })
 }
 
 /// The shim binary: `$CASK_SHIM`, or `cask-shim` next to this executable.

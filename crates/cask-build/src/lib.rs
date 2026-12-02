@@ -8,4 +8,4 @@ pub mod image;
 
 pub use containerfile::{Form, Instruction, ParseError, RECIPE_FILE_NAMES, Step, parse};
 pub use executor::{BuildError, BuildOutput, ImageConfig, StepOutcome, build, build_observed};
-pub use image::materialize;
+pub use image::{container_config, materialize, rootfs_for};
