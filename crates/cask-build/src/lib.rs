@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! cask-build: turns a Containerfile into an OCI image (whitepaper section 4.5).
 
+pub mod cache;
 pub mod containerfile;
 pub mod executor;
 

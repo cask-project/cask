@@ -213,3 +213,153 @@ fn the_same_inputs_give_the_same_digests_in_different_directories() {
         "other layers stay the same"
     );
 }
+
+/// A repeated build with the same inputs replays every COPY from the cache and gives the
+/// same image. A RUN-free recipe runs on every platform.
+#[test]
+fn a_repeated_build_hits_the_cache_for_every_copy() {
+    let work = tempfile::tempdir().unwrap();
+    let base = base_rootfs(work.path());
+    let context = work.path().join("context");
+    fs::create_dir_all(&context).unwrap();
+    fs::write(context.join("app.txt"), "app").unwrap();
+    let store = BlobStore::open(work.path().join("blobs")).unwrap();
+    let state = work.path().join("state");
+    let steps = parse("FROM base\nCOPY app.txt /srv/app.txt\nENV MODE=fixed\n").unwrap();
+    let go = || {
+        build(
+            &steps,
+            &base,
+            &context,
+            &store,
+            &state,
+            Path::new("/nonexistent"),
+        )
+        .unwrap()
+    };
+
+    let first = go();
+    assert_eq!(first.cache_hits, 0, "a fresh store has nothing cached");
+    let second = go();
+    assert_eq!(second.cache_hits, 1, "the COPY must come from the cache");
+    assert_eq!(second.layers, first.layers);
+    assert_eq!(second.manifest_digest, first.manifest_digest);
+    assert_eq!(second.config_digest, first.config_digest);
+}
+
+/// Changing a source file changes its COPY key, so that COPY and the steps after it miss.
+#[test]
+fn a_changed_source_misses_the_cache() {
+    let work = tempfile::tempdir().unwrap();
+    let base = base_rootfs(work.path());
+    let context = work.path().join("context");
+    fs::create_dir_all(&context).unwrap();
+    fs::write(context.join("app.txt"), "one").unwrap();
+    let store = BlobStore::open(work.path().join("blobs")).unwrap();
+    let state = work.path().join("state");
+    let steps = parse("FROM base\nCOPY app.txt /srv/a\nCOPY app.txt /srv/b\n").unwrap();
+    let go = || {
+        build(
+            &steps,
+            &base,
+            &context,
+            &store,
+            &state,
+            Path::new("/nonexistent"),
+        )
+        .unwrap()
+    };
+    let first = go();
+    fs::write(context.join("app.txt"), "two").unwrap();
+    let rebuilt = go();
+    assert_eq!(
+        rebuilt.cache_hits, 0,
+        "a changed source must not hit the cache, and neither may the COPY after it"
+    );
+    assert_ne!(
+        rebuilt.layers[0].digest, first.layers[0].digest,
+        "the new contents make a new layer"
+    );
+}
+
+/// A RUN whose result is cached is replayed without running. The second build gets a shim
+/// path that does not exist, so it succeeds only if the RUN never runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cached_run_is_replayed_without_running_the_container() {
+    let work = tempfile::tempdir().unwrap();
+    let base = base_rootfs(work.path());
+    let context = work.path().join("context");
+    fs::create_dir_all(&context).unwrap();
+    let store = BlobStore::open(work.path().join("blobs")).unwrap();
+    let state = work.path().join("state");
+    let steps = parse("FROM base\nRUN echo hi > /x\n").unwrap();
+
+    let first = build(&steps, &base, &context, &store, &state, &shim()).unwrap();
+    assert_eq!(first.runs, 1);
+    assert_eq!(first.cache_hits, 0);
+
+    let second = build(
+        &steps,
+        &base,
+        &context,
+        &store,
+        &state,
+        Path::new("/nonexistent"),
+    )
+    .expect("a cached RUN must not need the shim");
+    assert_eq!(second.runs, 0);
+    assert_eq!(second.cache_hits, 1);
+    assert_eq!(second.layers, first.layers);
+}
+
+/// The manifest and config blobs parse as OCI documents and name the built layers.
+#[test]
+fn the_assembled_manifest_names_its_layers_and_config() {
+    use cask_content::manifest::parse_manifest;
+    use std::io::Read;
+
+    let work = tempfile::tempdir().unwrap();
+    let base = base_rootfs(work.path());
+    let context = work.path().join("context");
+    fs::create_dir_all(&context).unwrap();
+    fs::write(context.join("app.txt"), "app").unwrap();
+    let store = BlobStore::open(work.path().join("blobs")).unwrap();
+    let steps =
+        parse("FROM base\nCOPY app.txt /srv/app.txt\nENV MODE=fixed\nCMD [\"/bin/true\"]\n")
+            .unwrap();
+    let out = build(
+        &steps,
+        &base,
+        &context,
+        &store,
+        &work.path().join("state"),
+        Path::new("/nonexistent"),
+    )
+    .unwrap();
+
+    let read = |d: &cask_core::Sha256Digest| {
+        let mut data = Vec::new();
+        store.open_blob(d).unwrap().read_to_end(&mut data).unwrap();
+        data
+    };
+    let manifest = parse_manifest(&read(&out.manifest_digest)).expect("manifest parses");
+    assert_eq!(manifest.layers().len(), out.layers.len());
+    for (descriptor, layer) in manifest.layers().iter().zip(&out.layers) {
+        assert_eq!(descriptor.digest().to_string(), layer.digest.to_string());
+        assert_eq!(descriptor.size(), layer.size);
+    }
+    assert_eq!(
+        manifest.config().digest().to_string(),
+        out.config_digest.to_string()
+    );
+
+    let config: serde_json::Value = serde_json::from_slice(&read(&out.config_digest)).unwrap();
+    assert_eq!(config["os"], "linux");
+    assert_eq!(config["config"]["Env"][0], "MODE=fixed");
+    assert_eq!(config["config"]["Cmd"][0], "/bin/true");
+    assert_eq!(
+        config["rootfs"]["diff_ids"].as_array().unwrap().len(),
+        out.layers.len()
+    );
+}

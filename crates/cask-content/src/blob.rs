@@ -67,6 +67,11 @@ impl BlobStore {
         Ok(Self { root })
     }
 
+    /// The store's root directory. Blobs live under it, and so can other data, such as the build cache.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The final path of a blob, whether or not it exists.
     pub fn blob_path(&self, digest: &Sha256Digest) -> PathBuf {
         let hex: String = digest
