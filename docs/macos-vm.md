@@ -37,6 +37,27 @@ The spike calls libkrun's C API from C, through `libkrun.h` in Homebrew's `inclu
 the vsock device, so the explicit call is not needed. The Rust binding is V1.5-6, which will use
 the same calls.
 
+## Minimum macOS
+
+cask's macOS backend supports macOS **14.0** and later. The value is `MINIMUM_MACOS` in
+`crates/cask-runtime/src/preflight.rs`, and the two must change together.
+
+The minimum is not measured. libkrun's own build instructions require macOS 14 or newer, and
+that is the figure used here. The spike ran on macOS 27.2.1 only. Lower the minimum only after
+a test on the older release.
+
+## Host preflight
+
+Before any VM work, `cask_runtime::preflight::check_host` checks the host. The checks run in
+this order, and the first failure is returned as a `PreflightError` that says what to fix:
+
+1. **The OS is macOS.** Linux hosts skip the remaining checks. Any other OS fails.
+2. **The hardware supports virtualization.** `sysctl -n kern.hv_support` must print `1`.
+3. **The macOS version is at least `MINIMUM_MACOS`.** The version comes from
+   `sw_vers -productVersion`.
+4. **The binary has the Hypervisor entitlement.** `codesign -d --entitlements :-` on the running
+   executable must list `com.apple.security.hypervisor` set to `<true/>`.
+
 ## Entitlement
 
 The host binary needs `com.apple.security.hypervisor`, which Hypervisor.framework requires. The
