@@ -122,6 +122,30 @@ silicon, with the Alpine 3.24.4 aarch64 minirootfs and `/bin/echo` as the entryp
 Median 0.162 s, well inside the one-second target. This measures the VM start, the init, and the
 entrypoint. It does not include building the init or the host harness.
 
+## Rootfs transport (V1.5-4)
+
+**Decision: the container root is a copy-on-write clone of the bundle's rootfs, shared with the
+guest as a directory (virtio-fs, through `krun_set_root`).** For each run, the harness clones the
+bundle's `rootfs/` with APFS `clonefile(2)` into a scratch directory, and gives libkrun that clone.
+The bundle is never the directory the guest writes to.
+
+Why not an ext4 block image: a bundle's rootfs is a directory, and building an image from it adds a
+step and a disk format to maintain. Nothing in Version 1.5 needs a block device. Images in Version 2
+are a separate question, and whitepaper §11 leaves that choice to V2-15.
+
+Checks, run by `scripts/run-guest.sh`:
+
+- The rootfs is the container root: the guest prints `/etc/alpine-release` from the bundle's
+  Alpine 3.24.4 rootfs.
+- A write in the container does not reach the bundle. The script checks the bundle after the run,
+  and the bundle's `config.json` is unchanged.
+- The run uses the V1-8 example bundle's layout and `config.json`. The harness takes the command
+  from its own arguments and does not read `config.json` yet. Reading the process configuration is
+  V1.5-6 work.
+
+Limits: `clonefile` needs an APFS volume. On another filesystem the run fails rather than falling
+back to a full copy. A copy fallback is not implemented.
+
 ## Findings and open questions
 
 - **libkrunfw must be found in the working directory (decided: bundle it).** `krun_start_enter`
@@ -132,7 +156,7 @@ entrypoint. It does not include building the init or the host harness.
   the macOS packaging ticket (V1.5-10).
 - **The guest kernel is libkrunfw's (6.12.115), and cask does not build its own (V1.5-3).** See
   the section above.
-- **The guest runs a rootfs directory, not a disk image.** `krun_set_root` takes a directory. The
-  VM rootfs transport in V1.5-4 has to decide how a bundle's rootfs reaches the guest.
+- **The bundle rootfs reaches the guest as a clone of its directory (decided in V1.5-4).** See
+  the section above. Images (V2) may need a different transport; V2-15 decides that.
 - **Console output works too.** Without the vsock mapping, the guest's `uname -a` output appears
   on the host's stdout.
