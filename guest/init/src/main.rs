@@ -16,8 +16,13 @@
 //! - `uid=N` and `gid=N`: the numeric user and group. The default is 0.
 //! - `mount=TYPE TARGET`: mount a filesystem of TYPE (such as `proc`, `sysfs`, `tmpfs`) at TARGET.
 //!
-//! Reports, guest to host: `exit N` when the entrypoint exits with status N (128 plus the signal
-//! number if it was killed by a signal), or `error WHAT [ERRNO]` if the init could not run it.
+//! Reports, guest to host, one per line:
+//!
+//! - `ready`, once the process is set up.
+//! - `exit N`, when the entrypoint exits with status N.
+//! - `signal N`, when the entrypoint was killed by signal N.
+//! - `out LEN` or `err LEN`, then LEN bytes: a chunk of the entrypoint's stdout or stderr.
+//! - `error WHAT [ERRNO]`, if the init could not run the entrypoint.
 
 #![no_std]
 #![no_main]
@@ -39,6 +44,8 @@ const CONFIG_BYTES: usize = 64 * 1024;
 const MAX_ARGS: usize = 256;
 const MAX_ENV: usize = 256;
 const MAX_MOUNTS: usize = 16;
+/// The most output bytes sent in one frame.
+const PIPE_CHUNK: usize = 4096;
 
 const SYS_MKDIRAT: usize = 34;
 const SYS_MOUNT: usize = 40;
@@ -59,11 +66,14 @@ const SYS_NANOSLEEP: usize = 101;
 const SYS_FCNTL: usize = 25;
 const SYS_EXECVE: usize = 221;
 const SYS_WAIT4: usize = 260;
+const SYS_DUP3: usize = 24;
+const SYS_PIPE2: usize = 59;
 
 const AT_FDCWD: usize = (-100isize) as usize;
 const SIGCHLD: usize = 17;
 const EINTR: isize = -4;
 const EBUSY: isize = -16;
+const EAGAIN: isize = -11;
 const F_SETFL: usize = 4;
 const O_NONBLOCK: usize = 0x800;
 const WNOHANG: usize = 1;
@@ -103,14 +113,29 @@ unsafe fn syscall(nr: usize, a0: usize, a1: usize, a2: usize, a3: usize, a4: usi
     ret
 }
 
+/// Writes all of `bytes`. The socket is non-blocking once the entrypoint runs, so a full buffer
+/// (EAGAIN) is waited out rather than treated as an error.
 fn write_all(fd: usize, mut bytes: &[u8]) {
     while !bytes.is_empty() {
         let n = unsafe { syscall(SYS_WRITE, fd, bytes.as_ptr() as usize, bytes.len(), 0, 0) };
+        if n == EAGAIN || n == EINTR {
+            pause(1_000_000);
+            continue;
+        }
         if n <= 0 {
             return;
         }
         bytes = &bytes[n as usize..];
     }
+}
+
+/// Sleeps for `nanos` nanoseconds.
+fn pause(nanos: i64) {
+    let t = Timespec {
+        seconds: 0,
+        nanoseconds: nanos,
+    };
+    unsafe { syscall(SYS_NANOSLEEP, &t as *const Timespec as usize, 0, 0, 0, 0) };
 }
 
 fn write_number(fd: usize, mut n: u32) {
@@ -406,14 +431,92 @@ impl Inbox {
     }
 }
 
-/// Waits for `pid` and returns its exit status as the entrypoint reports it. While it runs, the
-/// host's requests are read through `inbox`.
-fn wait_for(fd: usize, pid: isize, inbox: &mut Inbox) -> u32 {
+/// How the entrypoint ended.
+enum Ended {
+    /// The entrypoint exited with this status.
+    Exited(u32),
+    /// The entrypoint was killed by this signal.
+    Signaled(u32),
+}
+
+/// One of the entrypoint's output pipes, read without blocking.
+struct Stream {
+    fd: usize,
+    /// The frame tag for this stream: `out` or `err`.
+    tag: &'static [u8],
+    open: bool,
+}
+
+/// The entrypoint's stdout and stderr, relayed to the host as frames: `TAG LEN`, then LEN bytes.
+struct Outputs {
+    fd: usize,
+    streams: [Stream; 2],
+}
+
+impl Outputs {
+    /// Reads what each pipe holds now and relays it. Returns whether anything was read or a pipe
+    /// closed, so a caller can tell when there is nothing more to do.
+    fn pump(&mut self) -> bool {
+        let mut progressed = false;
+        let mut buf = [0u8; PIPE_CHUNK];
+        for i in 0..self.streams.len() {
+            if !self.streams[i].open {
+                continue;
+            }
+            let fd = self.streams[i].fd;
+            let n = unsafe { syscall(SYS_READ, fd, buf.as_mut_ptr() as usize, buf.len(), 0, 0) };
+            if n == 0 {
+                // Every writer has closed the pipe, so nothing more will come.
+                unsafe { syscall(SYS_CLOSE, fd, 0, 0, 0, 0) };
+                self.streams[i].open = false;
+                progressed = true;
+            } else if n > 0 {
+                progressed = true;
+                self.frame(i, &buf[..n as usize]);
+            }
+        }
+        progressed
+    }
+
+    /// Relays `bytes` from stream `i` as one frame.
+    fn frame(&self, i: usize, bytes: &[u8]) {
+        write_all(self.fd, self.streams[i].tag);
+        write_all(self.fd, b" ");
+        write_number(self.fd, bytes.len() as u32);
+        write_all(self.fd, b"\n");
+        write_all(self.fd, bytes);
+    }
+
+    /// Relays everything the pipes hold, until they are empty.
+    fn drain(&mut self) {
+        while self.pump() {}
+    }
+}
+
+/// Creates a pipe, and returns its read and write ends.
+fn make_pipe() -> Option<(usize, usize)> {
+    let mut fds = [0i32; 2];
+    let r = unsafe { syscall(SYS_PIPE2, fds.as_mut_ptr() as usize, 0, 0, 0, 0) };
+    if r < 0 {
+        return None;
+    }
+    Some((fds[0] as usize, fds[1] as usize))
+}
+
+/// Makes descriptor `to` refer to the pipe at `from`, then closes `from`. Used in the child.
+fn place(from: usize, to: usize) {
+    if from != to {
+        unsafe {
+            syscall(SYS_DUP3, from, to, 0, 0, 0);
+            syscall(SYS_CLOSE, from, 0, 0, 0, 0);
+        }
+    }
+}
+
+/// Waits for `pid` and reports how it ended. While it runs, the host's requests are read through
+/// `inbox`, and the entrypoint's output is relayed through `outputs`.
+fn wait_for(fd: usize, pid: isize, inbox: &mut Inbox, outputs: &mut Outputs) -> Ended {
     let mut status: i32 = 0;
-    let pause = Timespec {
-        seconds: 0,
-        nanoseconds: 10_000_000,
-    };
     loop {
         let r = unsafe {
             syscall(
@@ -430,25 +533,19 @@ fn wait_for(fd: usize, pid: isize, inbox: &mut Inbox) -> u32 {
         }
         if r == 0 {
             inbox.poll(fd, pid);
-            unsafe {
-                syscall(
-                    SYS_NANOSLEEP,
-                    &pause as *const Timespec as usize,
-                    0,
-                    0,
-                    0,
-                    0,
-                )
-            };
+            outputs.pump();
+            pause(10_000_000);
         } else if r < 0 && r != EINTR {
             fail_errno(fd, b"error wait", r);
         }
     }
+    // The entrypoint's last output is still in the pipes. Relay it before its exit is reported.
+    outputs.drain();
     let status = status as u32;
     if status & 0x7f == 0 {
-        (status >> 8) & 0xff
+        Ended::Exited((status >> 8) & 0xff)
     } else {
-        128 + (status & 0x7f)
+        Ended::Signaled(status & 0x7f)
     }
 }
 
@@ -534,20 +631,65 @@ pub extern "C" fn guest_main(_stack: usize) -> ! {
     write_all(fd, b"ready\n");
     wait_for_start(fd);
 
+    // The entrypoint's stdout and stderr go to pipes, which the init reads and relays to the host.
+    let Some((out_r, out_w)) = make_pipe() else {
+        fail(fd, b"error pipe");
+    };
+    let Some((err_r, err_w)) = make_pipe() else {
+        fail(fd, b"error pipe");
+    };
+
     let pid = unsafe { syscall(SYS_CLONE, SIGCHLD, 0, 0, 0, 0) };
     if pid < 0 {
         fail_errno(fd, b"error fork", pid);
     }
     if pid == 0 {
+        unsafe {
+            syscall(SYS_CLOSE, out_r, 0, 0, 0, 0);
+            syscall(SYS_CLOSE, err_r, 0, 0, 0, 0);
+        }
+        place(out_w, 1);
+        place(err_w, 2);
         run_entrypoint(fd, &cfg);
     }
+    unsafe {
+        syscall(SYS_CLOSE, out_w, 0, 0, 0, 0);
+        syscall(SYS_CLOSE, err_w, 0, 0, 0, 0);
+    }
+    // The read ends are non-blocking, so a quiet pipe does not hold up the other one.
+    unsafe {
+        syscall(SYS_FCNTL, out_r, F_SETFL, O_NONBLOCK, 0, 0);
+        syscall(SYS_FCNTL, err_r, F_SETFL, O_NONBLOCK, 0, 0);
+    }
+    let mut outputs = Outputs {
+        fd,
+        streams: [
+            Stream {
+                fd: out_r,
+                tag: b"out",
+                open: true,
+            },
+            Stream {
+                fd: err_r,
+                tag: b"err",
+                open: true,
+            },
+        ],
+    };
 
     // From here on the socket is read without blocking, so kill requests reach the entrypoint.
     unsafe { syscall(SYS_FCNTL, fd, F_SETFL, O_NONBLOCK, 0, 0) };
     let mut inbox = Inbox::new();
-    let code = wait_for(fd, pid, &mut inbox);
-    write_all(fd, b"exit ");
-    write_number(fd, code);
+    match wait_for(fd, pid, &mut inbox, &mut outputs) {
+        Ended::Exited(code) => {
+            write_all(fd, b"exit ");
+            write_number(fd, code);
+        }
+        Ended::Signaled(signal) => {
+            write_all(fd, b"signal ");
+            write_number(fd, signal);
+        }
+    }
     write_all(fd, b"\n");
     unsafe { syscall(SYS_CLOSE, fd, 0, 0, 0, 0) };
     power_off()

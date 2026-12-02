@@ -157,7 +157,8 @@ control socket and gets the live state.
   (the process configuration, built from `process` in `config.json`), `control.sock`, `vsock.sock`,
   `monitor.log` and `state.json`.
 - **Guest protocol.** The monitor sends `guest.cfg` on connect. The init answers `ready`, waits for
-  `start`, and reports `exit N` (128+signal when killed). Signals arrive as `kill N`.
+  `start`, and reports `exit N` or `signal N`. Output arrives as `out LEN` or `err LEN` frames.
+  Signals arrive as `kill N`.
 - **Control protocol.** One request per connection: `state`, `start`, `kill N`, `delete`. Replies
   are `ok`, `error TEXT`, or `state JSON`.
 - **Backends.** `cask-runtime` picks `vm` on macOS and `linux` on Linux. `--backend` overrides it.
@@ -173,6 +174,30 @@ create, then `state` gives `created`; `start`, then `state` gives `running` from
 `kill TERM` gives `stopped`; `delete` removes the directory. An entrypoint that runs `exit 3` records
 `exit_code: 3`. Build `cask-vmm` with `--features libkrun`, then sign it with
 `spikes/libkrun/hv.entitlements`, and put `libkrunfw.5.dylib` next to it.
+
+## Stdio, logs and exit status (V1.5-7)
+
+The entrypoint's stdout and stderr go to two pipes in the guest. The init reads them and sends
+each chunk to the host as an `out LEN` or `err LEN` frame, over the same vsock connection. The
+monitor appends the bytes to `stdout.log` or `stderr.log` in the container directory. These are
+the files the shim writes on Linux, in the same raw format, so `cask run` and `cask wait` read
+them the same way on both platforms.
+
+- A foreground `cask run` prints the logs when the container stops. Output is not streamed while
+  the container runs; streaming is not in this change.
+- The guest's kernel and init messages still go to `monitor.log`. They are not container output.
+- An entrypoint that exits reports `exit N`, and the record gets `exit_code`.
+- An entrypoint killed by a signal reports `signal N`, and the record gets `exit_signal`, with
+  `exit_code` empty. `cask wait` returns 128+N, as on Linux.
+
+Checks, on macOS 27.2.1 with the Alpine 3.24.4 rootfs:
+
+- `echo to-out; echo to-err >&2; exit 5` runs in the foreground. `to-out` goes to stdout,
+  `to-err` goes to stderr, and the exit code is 5.
+- The same run detached leaves `stdout.log` and `stderr.log` with those bytes, and the record has
+  `exit_code: 5`.
+- `echo before-kill; kill -9 $$` records `exit_signal: 9`, and `cask wait` returns 137.
+- A TERM from `cask-runtime kill` reaches the entrypoint, which records `exit_signal: 15`.
 
 ## Findings and open questions
 
