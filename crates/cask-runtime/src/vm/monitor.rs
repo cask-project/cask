@@ -6,8 +6,8 @@
 //! the backend can read state, start the entrypoint, signal it, or stop the VM. The monitor runs
 //! detached from the backend, so a backend crash does not stop the VM.
 
-use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -108,9 +108,10 @@ pub fn run(args: Args) -> Result<(), String> {
     )?;
     vm.exec(GUEST_INIT, &[GUEST_INIT], &[PATH])?;
 
+    let logs = Logs::open(&dir).map_err(|e| format!("open the container's logs: {e}"))?;
     {
         let shared = Arc::clone(&shared);
-        thread::spawn(move || serve_guest(vsock, shared, guest_config));
+        thread::spawn(move || serve_guest(vsock, shared, guest_config, logs));
     }
     {
         let shared = Arc::clone(&shared);
@@ -142,9 +143,95 @@ fn lock(shared: &Arc<Mutex<Shared>>) -> MutexGuard<'_, Shared> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The container's stdout and stderr log files, in the container directory. They have the same
+/// names and raw format as on Linux, where the shim writes them.
+struct Logs {
+    stdout: File,
+    stderr: File,
+}
+
+impl Logs {
+    fn open(dir: &Path) -> io::Result<Self> {
+        let open = |name: &str| {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(name))
+        };
+        Ok(Logs {
+            stdout: open("stdout.log")?,
+            stderr: open("stderr.log")?,
+        })
+    }
+}
+
+/// One report from the guest init. See the init's header for the protocol.
+#[derive(Debug, PartialEq, Eq)]
+enum Report {
+    /// The init finished setting up the process.
+    Ready,
+    /// The entrypoint exited with this status.
+    Exit(i32),
+    /// The entrypoint was killed by this signal.
+    Signal(i32),
+    /// A chunk of the entrypoint's output.
+    Output { stderr: bool, bytes: Vec<u8> },
+    /// Anything else, such as an error from the init.
+    Other(String),
+    /// The guest hung up.
+    Hangup,
+}
+
+/// The most output the init sends in one frame.
+const MAX_FRAME: usize = 4096;
+
+/// Reads one report: a line, and for output, the bytes that follow it.
+fn read_report<R: BufRead>(reader: &mut R) -> io::Result<Report> {
+    let mut line = Vec::new();
+    if reader.read_until(b'\n', &mut line)? == 0 {
+        return Ok(Report::Hangup);
+    }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+    }
+    let text = String::from_utf8_lossy(&line).into_owned();
+    if text == "ready" {
+        return Ok(Report::Ready);
+    }
+    if let Some(code) = text.strip_prefix("exit ") {
+        return Ok(code
+            .parse()
+            .map(Report::Exit)
+            .unwrap_or(Report::Other(text)));
+    }
+    if let Some(signal) = text.strip_prefix("signal ") {
+        return Ok(signal
+            .parse()
+            .map(Report::Signal)
+            .unwrap_or(Report::Other(text)));
+    }
+    for (tag, stderr) in [("out ", false), ("err ", true)] {
+        if let Some(len) = text.strip_prefix(tag) {
+            let len: usize = match len.parse() {
+                Ok(len) if len <= MAX_FRAME => len,
+                _ => return Ok(Report::Other(text)),
+            };
+            let mut bytes = vec![0; len];
+            reader.read_exact(&mut bytes)?;
+            return Ok(Report::Output { stderr, bytes });
+        }
+    }
+    Ok(Report::Other(text))
+}
+
 /// Accepts the guest's vsock connection, sends the guest configuration, and follows the init's
-/// reports until it hangs up.
-fn serve_guest(listener: UnixListener, shared: Arc<Mutex<Shared>>, guest_config: Vec<u8>) {
+/// reports until it hangs up. Output goes to the container's log files.
+fn serve_guest(
+    listener: UnixListener,
+    shared: Arc<Mutex<Shared>>,
+    guest_config: Vec<u8>,
+    mut logs: Logs,
+) {
     let (conn, _) = match listener.accept() {
         Ok(accepted) => accepted,
         Err(e) => {
@@ -165,18 +252,44 @@ fn serve_guest(listener: UnixListener, shared: Arc<Mutex<Shared>>, guest_config:
         eprintln!("cask-vmm: send the guest configuration: {e}");
         return;
     }
-    for line in reader.lines() {
-        let Ok(line) = line else { break };
-        let mut state = lock(&shared);
-        if line == "ready" {
-            if state.record.status == Status::Creating {
-                state.set_status(Status::Created);
+    loop {
+        let report = match read_report(&mut reader) {
+            Ok(Report::Hangup) => break,
+            Ok(report) => report,
+            Err(e) => {
+                eprintln!("cask-vmm: read the guest's report: {e}");
+                break;
             }
-        } else if let Some(code) = line.strip_prefix("exit ") {
-            state.record.exit_code = code.parse().ok();
-            state.set_status(Status::Stopped);
-        } else {
-            eprintln!("guest: {line}");
+        };
+        let mut state = lock(&shared);
+        match report {
+            Report::Ready => {
+                if state.record.status == Status::Creating {
+                    state.set_status(Status::Created);
+                }
+            }
+            Report::Exit(code) => {
+                state.record.exit_code = Some(code);
+                state.set_status(Status::Stopped);
+            }
+            Report::Signal(signal) => {
+                state.record.exit_code = None;
+                state.record.exit_signal = Some(signal);
+                state.set_status(Status::Stopped);
+            }
+            Report::Output { stderr, bytes } => {
+                drop(state);
+                let file = if stderr {
+                    &mut logs.stderr
+                } else {
+                    &mut logs.stdout
+                };
+                if let Err(e) = file.write_all(&bytes) {
+                    eprintln!("cask-vmm: write the container's output: {e}");
+                }
+            }
+            Report::Other(text) => eprintln!("guest: {text}"),
+            Report::Hangup => {}
         }
     }
     let mut state = lock(&shared);
@@ -263,4 +376,59 @@ fn send_to_guest(state: &mut Shared, bytes: &[u8]) -> bool {
         .guest
         .as_mut()
         .is_some_and(|guest| guest.write_all(bytes).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    fn report(text: &[u8]) -> io::Result<Report> {
+        read_report(&mut Cursor::new(text))
+    }
+
+    #[test]
+    fn lines_are_reports() {
+        assert_eq!(report(b"ready\n").unwrap(), Report::Ready);
+        assert_eq!(report(b"exit 3\n").unwrap(), Report::Exit(3));
+        assert_eq!(report(b"signal 9\n").unwrap(), Report::Signal(9));
+        assert_eq!(
+            report(b"error mount 16\n").unwrap(),
+            Report::Other("error mount 16".into())
+        );
+        assert_eq!(report(b"").unwrap(), Report::Hangup);
+    }
+
+    #[test]
+    fn output_frames_carry_their_bytes_even_with_newlines() {
+        let mut bytes = b"out 5\n".to_vec();
+        bytes.extend_from_slice(b"a\nb\r\n");
+        bytes.extend_from_slice(b"err 2\nxy");
+        let mut cursor = Cursor::new(bytes);
+        assert_eq!(
+            read_report(&mut cursor).unwrap(),
+            Report::Output {
+                stderr: false,
+                bytes: b"a\nb\r\n".to_vec()
+            }
+        );
+        assert_eq!(
+            read_report(&mut cursor).unwrap(),
+            Report::Output {
+                stderr: true,
+                bytes: b"xy".to_vec()
+            }
+        );
+    }
+
+    #[test]
+    fn malformed_frames_are_not_trusted() {
+        // A length over the frame limit is reported as text, and no bytes are read for it.
+        assert!(matches!(report(b"out 999999\n"), Ok(Report::Other(_))));
+        assert!(matches!(report(b"out x\n"), Ok(Report::Other(_))));
+        assert!(matches!(report(b"exit x\n"), Ok(Report::Other(_))));
+        // A frame cut short is an error, not a partial chunk.
+        assert!(report(b"out 4\nab").is_err());
+    }
 }
