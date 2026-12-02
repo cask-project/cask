@@ -13,7 +13,7 @@
 //! 1 on a cask error, 2 on usage errors.
 
 mod build;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod image_run;
 mod pull;
 
@@ -29,10 +29,9 @@ fn main() -> ExitCode {
     container_main()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn container_main() -> ExitCode {
     use cask_core::ContainerId;
-    use cask_runtime::container::{Runtime, RuntimeBackend};
     use cask_runtime::state::{self, Status};
     use std::path::{Path, PathBuf};
     use std::{env, fs, io::Write, thread, time::Duration};
@@ -104,11 +103,10 @@ fn container_main() -> ExitCode {
                 .iter()
                 .position(|a| a == "--image")
                 .and_then(|p| tail.get(p + 1));
-            let bundle_dir: PathBuf;
             #[cfg(target_os = "linux")]
             let mut mounted = None;
-            match image {
-                #[cfg(target_os = "linux")]
+            let bundle_dir: PathBuf = match image {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Some(image) => {
                     let extra: Vec<String> = tail
                         .iter()
@@ -117,21 +115,21 @@ fn container_main() -> ExitCode {
                         .unwrap_or_default();
                     let prepared =
                         image_run::prepare(&root, &build::store_root(None), image, &extra, &id)?;
-                    bundle_dir = prepared.bundle.clone();
-                    mounted = Some(prepared);
+                    let dir = prepared.bundle.clone();
+                    #[cfg(target_os = "linux")]
+                    {
+                        mounted = Some(prepared);
+                    }
+                    dir
                 }
-                #[cfg(not(target_os = "linux"))]
-                Some(_) => return Err("run --image needs Linux".into()),
-                None => {
-                    bundle_dir = PathBuf::from(
-                        tail.iter()
-                            .position(|a| a == "--bundle")
-                            .and_then(|p| tail.get(p + 1))
-                            .ok_or("run needs --bundle DIR or --image REF")?,
-                    );
-                }
-            }
-            let rt = Runtime::new(&root).map_err(|e| e.to_string())?;
+                None => PathBuf::from(
+                    tail.iter()
+                        .position(|a| a == "--bundle")
+                        .and_then(|p| tail.get(p + 1))
+                        .ok_or("run needs --bundle DIR or --image REF")?,
+                ),
+            };
+            let rt = open_runtime(&root)?;
             rt.create(&id, &bundle_dir).map_err(|e| e.to_string())?;
             rt.start(&id).map_err(|e| e.to_string())?;
 
@@ -169,13 +167,31 @@ fn container_main() -> ExitCode {
 }
 
 /// Converts a container exit code to a process exit code.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn exit_code(code: i32) -> ExitCode {
     ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
 }
 
-#[cfg(not(target_os = "linux"))]
+/// The runtime for this platform: namespaces on Linux, one VM per container on macOS.
+#[cfg(target_os = "linux")]
+fn open_runtime(
+    root: &std::path::Path,
+) -> Result<Box<dyn cask_runtime::backend::RuntimeBackend>, String> {
+    let rt = cask_runtime::container::Runtime::new(root).map_err(|e| e.to_string())?;
+    Ok(Box::new(rt))
+}
+
+/// The runtime for this platform: namespaces on Linux, one VM per container on macOS.
+#[cfg(target_os = "macos")]
+fn open_runtime(
+    root: &std::path::Path,
+) -> Result<Box<dyn cask_runtime::backend::RuntimeBackend>, String> {
+    let rt = cask_runtime::vm::backend::MacosVm::new(root).map_err(|e| e.to_string())?;
+    Ok(Box::new(rt))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn container_main() -> ExitCode {
-    eprintln!("cask: running containers requires Linux");
+    eprintln!("cask: running containers requires Linux or macOS");
     ExitCode::FAILURE
 }
