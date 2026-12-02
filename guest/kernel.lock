@@ -1,0 +1,8 @@
+# The guest kernel for the macOS VM backend (whitepaper section 11, V1.5-3).
+#
+# The kernel comes from libkrunfw, which ships it as a library that cask bundles with the binary.
+# `kernel` is the Linux version that library provides. `minimum` is the kernel floor for Version 1
+# (V0-5). scripts/check-guest-kernel.sh fails CI if `kernel` is below `minimum`.
+libkrunfw=5.6.4
+kernel=6.12.115
+minimum=5.11

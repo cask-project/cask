@@ -1,0 +1,15 @@
+[package]
+name = "cask-guest-init"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+description = "PID 1 in a cask VM: runs a bundle's entrypoint and reports its exit status over vsock"
+
+# This crate builds for the guest, not the host, so it is its own workspace root. The root
+# workspace excludes it. scripts/build-guest-init.sh builds it.
+[workspace]
+
+[profile.release]
+panic = "abort"
+debug = false
