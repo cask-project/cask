@@ -2,9 +2,16 @@
 // configuration to the init over vsock, and prints what the init reports. It times the boot from
 // the start of the VM to the `exit` report. V1.5-6 replaces this with the Rust binding.
 //
-// Usage: run-guest ROOTFS_DIR SOCKET_PATH COMMAND [ARG...]
+// The container root is a copy-on-write clone of the bundle's rootfs (APFS clonefile), made in
+// SCRATCH_DIR for this run. Writes in the container therefore never reach the bundle.
+//
+// Usage: run-guest BUNDLE_ROOTFS SCRATCH_DIR SOCKET_PATH COMMAND [ARG...]
+#include <errno.h>
 #include <libkrun.h>
+#include <limits.h>
 #include <pthread.h>
+#include <sys/clonefile.h>
+#include <sys/stat.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +23,8 @@
 
 #define PORT 1024
 #define INIT_PATH "/usr/local/bin/cask-guest-init"
+// The first command word in argv: argv[0] is the program, then the rootfs, scratch and socket.
+#define FIRST_ARG 4
 
 static int g_argc;
 static char **g_argv;
@@ -33,7 +42,7 @@ static double seconds_since_start(void) {
 // Sends the process configuration: one `arg=` per command word, the environment, the working
 // directory, the user, and the filesystems to mount. The message ends with `end`.
 static void send_config(int conn) {
-    for (int i = 3; i < g_argc; i++) {
+    for (int i = FIRST_ARG; i < g_argc; i++) {
         dprintf(conn, "arg=%s\n", g_argv[i]);
     }
     dprintf(conn, "env=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n");
@@ -87,14 +96,28 @@ static void *serve(void *unused) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 4) {
-        fprintf(stderr, "usage: run-guest ROOTFS_DIR SOCKET_PATH COMMAND [ARG...]\n");
+    if (argc < FIRST_ARG + 1) {
+        fprintf(stderr, "usage: run-guest BUNDLE_ROOTFS SCRATCH_DIR SOCKET_PATH COMMAND [ARG...]\n");
         return 2;
     }
     g_argc = argc;
     g_argv = argv;
-    const char *root = argv[1];
-    const char *sock_path = argv[2];
+    const char *bundle_rootfs = argv[1];
+    const char *scratch = argv[2];
+    const char *sock_path = argv[3];
+
+    // Clone the bundle's rootfs for this run. clonefile fails if the target exists, so the
+    // scratch directory must be new.
+    if (mkdir(scratch, 0700) < 0) {
+        perror("mkdir scratch");
+        return 1;
+    }
+    char root[PATH_MAX];
+    snprintf(root, sizeof root, "%s/rootfs", scratch);
+    if (clonefile(bundle_rootfs, root, 0) < 0) {
+        fprintf(stderr, "clonefile %s -> %s: %s\n", bundle_rootfs, root, strerror(errno));
+        return 1;
+    }
 
     listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
     struct sockaddr_un addr;
