@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::backend::{CONTROL_SOCKET, GUEST_CONFIG, ROOTFS, VSOCK_SOCKET};
+use super::backend::{CONTROL_SOCKET, GUEST_CONFIG, ROOTFS, VM_SIZE, VSOCK_SOCKET};
+use super::config::{DEFAULT_SIZE, VmSize};
 use super::ffi::Vm;
 use super::protocol::{Reply, Request, encode_reply, parse_request};
 use crate::preflight;
@@ -24,8 +25,6 @@ use crate::state::{self, Record, Status};
 const GUEST_PORT: u32 = 1024;
 /// The guest's init, at this path inside the rootfs.
 const GUEST_INIT: &str = "/usr/local/bin/cask-guest-init";
-const GUEST_VCPUS: u8 = 1;
-const GUEST_RAM_MIB: u32 = 512;
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
 /// What the monitor needs to start, from its command line.
@@ -72,6 +71,15 @@ pub fn run(args: Args) -> Result<(), String> {
         .to_owned();
     let guest_config = fs::read(dir.join(GUEST_CONFIG))
         .map_err(|e| format!("read the guest configuration: {e}"))?;
+    // The size is fixed at boot. A container created before limits existed has no file, and it
+    // gets the default size.
+    let size: VmSize = match fs::read(dir.join(VM_SIZE)) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|e| format!("read the VM size: {e}"))?
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => DEFAULT_SIZE,
+        Err(e) => return Err(format!("read the VM size: {e}")),
+    };
 
     let control_path = dir.join(CONTROL_SOCKET);
     let vsock_path = dir.join(VSOCK_SOCKET);
@@ -100,8 +108,8 @@ pub fn run(args: Args) -> Result<(), String> {
 
     let vm = Vm::create()?;
     vm.configure(
-        GUEST_VCPUS,
-        GUEST_RAM_MIB,
+        size.vcpus,
+        size.ram_mib,
         &dir.join(ROOTFS),
         GUEST_PORT,
         &vsock_path,

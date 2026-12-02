@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use nix::sys::signal::Signal;
 
-use super::config::init_records;
+use super::config::{init_records, vm_size};
 use super::protocol::{Reply, Request, encode_request, parse_reply};
 use crate::backend::{ContainerError, RuntimeBackend};
 use crate::state::{self, Record, Status};
@@ -36,6 +36,8 @@ pub const GUEST_CONFIG: &str = "guest.cfg";
 pub const MONITOR_LOG: &str = "monitor.log";
 /// The container's rootfs, in the container directory.
 pub const ROOTFS: &str = "rootfs";
+/// The VM's size (vCPUs and memory), in the container directory. The monitor reads it at boot.
+pub const VM_SIZE: &str = "vm.json";
 /// The guest kernel library. libkrun looks for it in the monitor's working directory, so the
 /// backend links it there.
 pub const LIBKRUNFW: &str = "libkrunfw.5.dylib";
@@ -187,6 +189,9 @@ impl RuntimeBackend for MacosVm {
             let oci: serde_json::Value = serde_json::from_str(&config_text)
                 .map_err(|e| ContainerError::Vm(e.to_string()))?;
             let guest_config = init_records(&oci).map_err(|e| ContainerError::Vm(e.to_string()))?;
+            let size = vm_size(&oci).map_err(|e| ContainerError::Vm(e.to_string()))?;
+            let size_json =
+                serde_json::to_string(&size).map_err(|e| ContainerError::Vm(e.to_string()))?;
 
             fs::create_dir_all(&dir).map_err(|source| ContainerError::Io {
                 op: "create",
@@ -200,6 +205,11 @@ impl RuntimeBackend for MacosVm {
                     path: dir.join(GUEST_CONFIG),
                     source,
                 }
+            })?;
+            fs::write(dir.join(VM_SIZE), size_json).map_err(|source| ContainerError::Io {
+                op: "write",
+                path: dir.join(VM_SIZE),
+                source,
             })?;
             // The monitor runs in this directory, where libkrun looks for libkrunfw.
             let libkrunfw = self

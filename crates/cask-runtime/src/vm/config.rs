@@ -36,6 +36,10 @@ pub enum ConfigError {
     /// The whole configuration does not fit in the guest's buffer.
     #[error("the guest configuration is {0} bytes; the guest accepts at most 65536")]
     TooLarge(usize),
+    /// A resource limit has the wrong type or is out of range. The field is the full name, such
+    /// as `linux.resources.memory.limit`.
+    #[error("{0} must be {1}")]
+    Limit(&'static str, &'static str),
 }
 
 /// Builds the records the guest init reads, from an OCI runtime config.
@@ -84,6 +88,110 @@ pub fn init_records(oci: &Value) -> Result<Vec<u8>, ConfigError> {
         return Err(ConfigError::TooLarge(out.len()));
     }
     Ok(out.into_bytes())
+}
+
+/// The size of a container's VM. It is fixed when the VM boots, so it cannot change while the
+/// container runs (V1.5-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VmSize {
+    /// The number of virtual CPUs.
+    pub vcpus: u8,
+    /// The memory size, in MiB.
+    pub ram_mib: u32,
+}
+
+/// The size of a VM whose bundle sets no limits.
+pub const DEFAULT_SIZE: VmSize = VmSize {
+    vcpus: 1,
+    ram_mib: 512,
+};
+
+const MAX_VCPUS: i64 = 16;
+const MIN_RAM_MIB: i64 = 64;
+const MAX_RAM_MIB: i64 = 16 * 1024;
+
+/// The VM size for a bundle's resource limits. A CPU quota gives the vCPU count, rounded up. With
+/// no quota, the CPU list `cpus` (such as `0-3`) gives it. Memory comes from `memory.limit`, in
+/// bytes. Limits that are not set give the default size.
+pub fn vm_size(oci: &Value) -> Result<VmSize, ConfigError> {
+    let resources = &oci["linux"]["resources"];
+    let cpu = &resources["cpu"];
+    let quota = optional_int(cpu, "quota", "linux.resources.cpu.quota")?;
+    let period = optional_int(cpu, "period", "linux.resources.cpu.period")?;
+    let vcpus = match (quota, period) {
+        // A negative or zero quota means no quota.
+        (Some(quota), Some(period)) if quota > 0 && period > 0 => (quota + period - 1) / period,
+        (Some(quota), None) if quota > 0 => {
+            return Err(ConfigError::Limit(
+                "linux.resources.cpu.period",
+                "set with the quota",
+            ));
+        }
+        _ => match cpu.get("cpus") {
+            None | Some(Value::Null) => i64::from(DEFAULT_SIZE.vcpus),
+            Some(value) => cpu_list_count(value)?,
+        },
+    };
+    if !(1..=MAX_VCPUS).contains(&vcpus) {
+        return Err(ConfigError::Limit("linux.resources.cpu", "1 to 16 vCPUs"));
+    }
+
+    let memory = optional_int(
+        &resources["memory"],
+        "limit",
+        "linux.resources.memory.limit",
+    )?;
+    let ram_mib = match memory {
+        Some(bytes) if bytes > 0 => (bytes + MIB - 1) / MIB,
+        _ => i64::from(DEFAULT_SIZE.ram_mib),
+    };
+    if !(MIN_RAM_MIB..=MAX_RAM_MIB).contains(&ram_mib) {
+        return Err(ConfigError::Limit(
+            "linux.resources.memory.limit",
+            "64 MiB to 16 GiB",
+        ));
+    }
+    Ok(VmSize {
+        vcpus: vcpus as u8,
+        ram_mib: ram_mib as u32,
+    })
+}
+
+const MIB: i64 = 1024 * 1024;
+
+/// An integer under `key`. A missing or null value is `None`.
+fn optional_int(
+    parent: &Value,
+    key: &str,
+    field: &'static str,
+) -> Result<Option<i64>, ConfigError> {
+    match parent.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .map(Some)
+            .ok_or(ConfigError::Limit(field, "a number")),
+    }
+}
+
+/// The number of CPUs in a CPU list such as `0-3,5`: 4 + 1 here.
+fn cpu_list_count(value: &Value) -> Result<i64, ConfigError> {
+    let invalid = || ConfigError::Limit("linux.resources.cpu.cpus", "a CPU list such as 0-3");
+    let text = value.as_str().ok_or_else(invalid)?;
+    let mut count = 0;
+    for part in text.split(',') {
+        let (first, last) = match part.split_once('-') {
+            Some((first, last)) => (first, last),
+            None => (part, part),
+        };
+        let first: i64 = first.trim().parse().map_err(|_| invalid())?;
+        let last: i64 = last.trim().parse().map_err(|_| invalid())?;
+        if last < first {
+            return Err(invalid());
+        }
+        count += last - first + 1;
+    }
+    Ok(count)
 }
 
 /// A list of strings under `key`. A missing list is empty.
@@ -225,5 +333,65 @@ mod tests {
         let big = "x".repeat(MAX_BYTES);
         let oci = json!({ "process": { "args": ["sh", big] } });
         assert!(matches!(init_records(&oci), Err(ConfigError::TooLarge(n)) if n > MAX_BYTES));
+    }
+
+    #[test]
+    fn a_bundle_without_limits_gets_the_default_size() {
+        let oci = json!({ "process": { "args": ["sh"] } });
+        assert_eq!(vm_size(&oci), Ok(DEFAULT_SIZE));
+    }
+
+    #[test]
+    fn a_cpu_quota_gives_the_vcpu_count_rounded_up() {
+        let oci =
+            json!({ "linux": { "resources": { "cpu": { "quota": 150000, "period": 100000 } } } });
+        assert_eq!(vm_size(&oci).unwrap().vcpus, 2);
+        let oci =
+            json!({ "linux": { "resources": { "cpu": { "quota": 400000, "period": 100000 } } } });
+        assert_eq!(vm_size(&oci).unwrap().vcpus, 4);
+    }
+
+    #[test]
+    fn a_cpu_list_gives_the_vcpu_count_when_there_is_no_quota() {
+        let oci = json!({ "linux": { "resources": { "cpu": { "cpus": "0-3,5" } } } });
+        assert_eq!(vm_size(&oci).unwrap().vcpus, 5);
+        // A negative quota means no quota, so the default applies.
+        let oci = json!({ "linux": { "resources": { "cpu": { "quota": -1, "period": 100000 } } } });
+        assert_eq!(vm_size(&oci).unwrap().vcpus, DEFAULT_SIZE.vcpus);
+    }
+
+    #[test]
+    fn memory_limit_is_rounded_up_to_whole_mebibytes() {
+        let oci = json!({ "linux": { "resources": { "memory": { "limit": 1073741824_i64 } } } });
+        assert_eq!(vm_size(&oci).unwrap().ram_mib, 1024);
+        // One byte over 65 MiB rounds up to 66 MiB.
+        let oci =
+            json!({ "linux": { "resources": { "memory": { "limit": 65 * 1024 * 1024 + 1 } } } });
+        assert_eq!(vm_size(&oci).unwrap().ram_mib, 66);
+    }
+
+    #[test]
+    fn out_of_range_or_mistyped_limits_are_refused() {
+        let oci = json!({ "linux": { "resources": { "memory": { "limit": 1024 } } } });
+        assert!(matches!(
+            vm_size(&oci),
+            Err(ConfigError::Limit("linux.resources.memory.limit", _))
+        ));
+        let oci =
+            json!({ "linux": { "resources": { "cpu": { "quota": 3200000, "period": 100000 } } } });
+        assert!(matches!(
+            vm_size(&oci),
+            Err(ConfigError::Limit("linux.resources.cpu", _))
+        ));
+        let oci = json!({ "linux": { "resources": { "cpu": { "cpus": "3-1" } } } });
+        assert!(matches!(
+            vm_size(&oci),
+            Err(ConfigError::Limit("linux.resources.cpu.cpus", _))
+        ));
+        let oci = json!({ "linux": { "resources": { "memory": { "limit": "lots" } } } });
+        assert!(matches!(
+            vm_size(&oci),
+            Err(ConfigError::Limit("linux.resources.memory.limit", _))
+        ));
     }
 }
