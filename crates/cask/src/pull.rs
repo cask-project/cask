@@ -49,6 +49,15 @@ fn qualify(image: &str) -> String {
     }
 }
 
+/// The host that serves the registry API. Docker Hub's name, `docker.io`, serves a web page, and
+/// its API is on `registry-1.docker.io`. Other registries serve the API on their own name.
+fn api_host(registry: &str) -> &str {
+    match registry {
+        "docker.io" => "registry-1.docker.io",
+        other => other,
+    }
+}
+
 fn pull(args: &[String]) -> Result<(), Failure> {
     let mut image: Option<String> = None;
     let mut local: Option<String> = None;
@@ -106,10 +115,30 @@ fn pull(args: &[String]) -> Result<(), Failure> {
                 None
             }
         };
-    let mut client = RegistryClient::new(format!("{scheme}://{}", remote.registry), creds);
+    let mut client =
+        RegistryClient::new(format!("{scheme}://{}", api_host(&remote.registry)), creds);
     let digest = pull_image(&mut client, &remote, &store).map_err(failed)?;
     refs.set(&local, &digest).map_err(failed)?;
     eprintln!("Pulled {image} as {local}");
     println!("{digest}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_hub_is_pulled_from_its_api_host() {
+        assert_eq!(api_host("docker.io"), "registry-1.docker.io");
+        assert_eq!(api_host("ghcr.io"), "ghcr.io");
+        assert_eq!(api_host("localhost:5000"), "localhost:5000");
+    }
+
+    #[test]
+    fn bare_names_are_qualified_for_docker_hub() {
+        assert_eq!(qualify("alpine"), "docker.io/library/alpine");
+        assert_eq!(qualify("team/app"), "docker.io/team/app");
+        assert_eq!(qualify("ghcr.io/team/app"), "ghcr.io/team/app");
+    }
 }
