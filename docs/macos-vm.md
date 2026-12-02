@@ -199,6 +199,34 @@ Checks, on macOS 27.2.1 with the Alpine 3.24.4 rootfs:
 - `echo before-kill; kill -9 $$` records `exit_signal: 9`, and `cask wait` returns 137.
 - A TERM from `cask-runtime kill` reaches the entrypoint, which records `exit_signal: 15`.
 
+## Resource limits (V1.5-8)
+
+The VM's size comes from the bundle's `linux.resources` in `config.json`, when the container is
+created. The size is fixed at boot, so a change after that does not reach a running container.
+
+- **CPU.** A `cpu.quota` and `cpu.period` give the vCPU count, rounded up (150000/100000 gives 2).
+  With no quota, a `cpu.cpus` list such as `0-3,5` gives its count (5). With neither, there is one
+  vCPU. A negative quota means no quota.
+- **Memory.** `memory.limit` in bytes gives the RAM, rounded up to whole MiB. With no limit, the
+  RAM is 512 MiB.
+- **Bounds.** 1 to 16 vCPUs, and 64 MiB to 16 GiB of RAM. A value outside them, or one that is
+  not a number or a list, fails `create` and names the field.
+- **Recording.** `create` writes the size to `vm.json` in the container directory. The monitor
+  reads it at boot. A container created before this change has no `vm.json`, and it gets the
+  default size.
+- **OOM.** The guest kernel's OOM killer ends the entrypoint when it uses more memory than the
+  VM has. The init reports `signal 9`, so the record has `exit_signal: 9` and `cask wait` returns
+  137. A process that asks for more memory than the VM has at once gets an allocation error
+  instead, as on Linux.
+
+Checks, on macOS 27.2.1 with the Alpine 3.24.4 rootfs:
+
+- A bundle with a 2-CPU quota and a 256 MiB limit runs `nproc` and reads `MemTotal`: the guest
+  reports 2 CPUs and about 229 MiB total, after the kernel's share.
+- The same bundle with no limits reports 1 CPU and about 480 MiB.
+- `dd` with a 226 MiB buffer runs out of memory in the guest. The record has `exit_signal: 9`,
+  and `cask wait` returns 137.
+
 ## Findings and open questions
 
 - **libkrunfw must be found in the working directory (decided: bundle it).** `krun_start_enter`
