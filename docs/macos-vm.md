@@ -146,6 +146,34 @@ Checks, run by `scripts/run-guest.sh`:
 Limits: `clonefile` needs an APFS volume. On another filesystem the run fails rather than falling
 back to a full copy. A copy fallback is not implemented.
 
+## VM monitor and backend (V1.5-5, V1.5-6)
+
+Each container has its own VM, and a process owns it. The monitor, `cask-vmm`, creates the VM with
+libkrun and holds it for the VM's life. It is detached from the runtime (its own process group), so
+a crashed `cask-runtime` does not stop the VM. A later `cask-runtime state` reads the monitor's
+control socket and gets the live state.
+
+- **Container directory.** `<root>/<id>/` holds the rootfs (a clone of the bundle's), `guest.cfg`
+  (the process configuration, built from `process` in `config.json`), `control.sock`, `vsock.sock`,
+  `monitor.log` and `state.json`.
+- **Guest protocol.** The monitor sends `guest.cfg` on connect. The init answers `ready`, waits for
+  `start`, and reports `exit N` (128+signal when killed). Signals arrive as `kill N`.
+- **Control protocol.** One request per connection: `state`, `start`, `kill N`, `delete`. Replies
+  are `ok`, `error TEXT`, or `state JSON`.
+- **Backends.** `cask-runtime` picks `vm` on macOS and `linux` on Linux. `--backend` overrides it.
+  The verbs are the same on both.
+- **Socket paths.** macOS limits a Unix socket path to 103 bytes. `create` refuses a state root that
+  would make a socket path longer, and it names the length. Use a short `--root`, for example
+  `$HOME/.cask/runtime`.
+- **Failed create.** A create that fails removes the container directory, and it kills the monitor
+  if the monitor is still starting.
+
+Checks run on macOS 27.2.1 (Apple silicon) with the Alpine 3.24.4 rootfs and `/bin/sleep 60`:
+create, then `state` gives `created`; `start`, then `state` gives `running` from a new process;
+`kill TERM` gives `stopped`; `delete` removes the directory. An entrypoint that runs `exit 3` records
+`exit_code: 3`. Build `cask-vmm` with `--features libkrun`, then sign it with
+`spikes/libkrun/hv.entitlements`, and put `libkrunfw.5.dylib` next to it.
+
 ## Findings and open questions
 
 - **libkrunfw must be found in the working directory (decided: bundle it).** `krun_start_enter`

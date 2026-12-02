@@ -1,29 +1,61 @@
 //! The `cask-runtime` command: the OCI runtime verbs for one container.
 //!
 //! ```text
-//! cask-runtime [--root DIR] create <id> --bundle <dir>
-//! cask-runtime [--root DIR] start <id>
-//! cask-runtime [--root DIR] state <id>
-//! cask-runtime [--root DIR] kill <id> [SIGNAL]
-//! cask-runtime [--root DIR] delete <id>
+//! cask-runtime [--root DIR] [--backend NAME] create <id> --bundle <dir>
+//! cask-runtime [--root DIR] [--backend NAME] start <id>
+//! cask-runtime [--root DIR] [--backend NAME] state <id>
+//! cask-runtime [--root DIR] [--backend NAME] kill <id> [SIGNAL]
+//! cask-runtime [--root DIR] [--backend NAME] delete <id>
 //! ```
 //!
-//! The state root defaults to `$CASK_ROOT`, or `$HOME/.cask/runtime`.
+//! The state root defaults to `$CASK_ROOT`, or `$HOME/.cask/runtime`. The backend is `vm` on
+//! macOS (one VM per container) and `linux` on Linux (namespaces); `--backend` overrides it.
 //! Exit codes: 0 on success, 1 on error (the message goes to stderr), 2 on usage errors.
 
 use std::process::ExitCode;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
+use cask_runtime::backend::{RuntimeBackend, parse_signal};
+#[cfg(unix)]
+use cask_runtime::state::Status;
+#[cfg(unix)]
+use cask_runtime::vm::backend::MacosVm;
+
+/// The backend a command uses when `--backend` is not given.
+#[cfg(unix)]
+fn default_backend() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "vm"
+    } else {
+        "linux"
+    }
+}
+
+/// Opens the named backend over the state root.
+#[cfg(unix)]
+fn open_backend(
+    name: &str,
+    root: &std::path::Path,
+) -> Result<Box<dyn RuntimeBackend>, Box<dyn std::error::Error>> {
+    match name {
+        #[cfg(target_os = "linux")]
+        "linux" => Ok(Box::new(cask_runtime::container::Runtime::new(root)?)),
+        #[cfg(not(target_os = "linux"))]
+        "linux" => Err("the linux backend needs Linux".into()),
+        "vm" => Ok(Box::new(MacosVm::new(root)?)),
+        other => Err(format!("unknown backend {other:?}; use linux or vm").into()),
+    }
+}
+
+#[cfg(unix)]
 fn main() -> ExitCode {
-    use cask_runtime::container::{Runtime, RuntimeBackend, parse_signal};
-    use cask_runtime::state::Status;
     use nix::sys::signal::Signal;
     use std::env;
     use std::path::PathBuf;
 
     fn usage() -> ExitCode {
         eprintln!(
-            "usage: cask-runtime [--root DIR] (create <id> --bundle DIR | start <id> | state <id> | kill <id> [SIGNAL] | delete <id>)"
+            "usage: cask-runtime [--root DIR] [--backend linux|vm] (create <id> --bundle DIR | start <id> | state <id> | kill <id> [SIGNAL] | delete <id>)"
         );
         ExitCode::from(2)
     }
@@ -37,11 +69,16 @@ fn main() -> ExitCode {
                 .unwrap_or_default()
                 .join(".cask/runtime")
         });
-    if args.first().map(String::as_str) == Some("--root") {
-        if args.len() < 2 {
+    let mut backend = default_backend().to_owned();
+    while let Some(flag @ ("--root" | "--backend")) = args.first().map(String::as_str) {
+        let Some(value) = args.get(1).cloned() else {
             return usage();
+        };
+        if flag == "--root" {
+            root = PathBuf::from(value);
+        } else {
+            backend = value;
         }
-        root = PathBuf::from(&args[1]);
         args.drain(0..2);
     }
     let Some(verb) = args.first().cloned() else {
@@ -50,7 +87,7 @@ fn main() -> ExitCode {
     let rest: Vec<String> = args[1..].to_vec();
 
     let result: Result<Option<String>, Box<dyn std::error::Error>> = (|| {
-        let rt = Runtime::new(&root)?;
+        let rt = open_backend(&backend, &root)?;
         match verb.as_str() {
             "create" => {
                 let id = rest.first().ok_or("create needs an id")?;
@@ -82,7 +119,7 @@ fn main() -> ExitCode {
             }
             "kill" => {
                 let id = rest.first().ok_or("kill needs an id")?;
-                let signal = match rest.get(1) {
+                let signal: Signal = match rest.get(1) {
                     Some(s) => parse_signal(s)?,
                     None => Signal::SIGTERM,
                 };
@@ -111,8 +148,8 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 fn main() -> ExitCode {
-    eprintln!("cask-runtime: the Linux OCI runtime requires Linux");
+    eprintln!("cask-runtime: this platform has no OCI runtime backend");
     ExitCode::FAILURE
 }

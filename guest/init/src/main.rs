@@ -54,6 +54,9 @@ const SYS_SETUID: usize = 146;
 const SYS_SOCKET: usize = 198;
 const SYS_CONNECT: usize = 203;
 const SYS_CLONE: usize = 220;
+const SYS_KILL: usize = 129;
+const SYS_NANOSLEEP: usize = 101;
+const SYS_FCNTL: usize = 25;
 const SYS_EXECVE: usize = 221;
 const SYS_WAIT4: usize = 260;
 
@@ -61,6 +64,9 @@ const AT_FDCWD: usize = (-100isize) as usize;
 const SIGCHLD: usize = 17;
 const EINTR: isize = -4;
 const EBUSY: isize = -16;
+const F_SETFL: usize = 4;
+const O_NONBLOCK: usize = 0x800;
+const WNOHANG: usize = 1;
 const REBOOT_MAGIC1: usize = 0xfee1_dead;
 const REBOOT_MAGIC2: usize = 672_274_793;
 const REBOOT_POWER_OFF: usize = 0x4321_fedc;
@@ -326,16 +332,95 @@ fn parse(arena: &mut [u8], len: usize) -> Option<Config> {
     None
 }
 
-/// Waits for `pid` and returns its exit status as the entrypoint reports it.
-fn wait_for(fd: usize, pid: isize) -> u32 {
+/// The `ready` and `start` handshake and the host's requests while the entrypoint runs.
+#[repr(C)]
+struct Timespec {
+    seconds: i64,
+    nanoseconds: i64,
+}
+
+/// Blocks until the host sends `start`. Other lines are ignored. If the host hangs up first, the
+/// VM powers off.
+fn wait_for_start(fd: usize) {
+    let mut line = [0u8; 16];
+    let mut len = 0;
+    let mut byte = [0u8; 1];
+    loop {
+        let n = unsafe { syscall(SYS_READ, fd, byte.as_mut_ptr() as usize, 1, 0, 0) };
+        if n == EINTR {
+            continue;
+        }
+        if n != 1 {
+            power_off();
+        }
+        if byte[0] == b'\n' {
+            if &line[..len] == b"start" {
+                return;
+            }
+            len = 0;
+        } else if len < line.len() {
+            line[len] = byte[0];
+            len += 1;
+        }
+    }
+}
+
+/// Host requests read while the entrypoint runs. The only request is `kill N`.
+struct Inbox {
+    line: [u8; 64],
+    len: usize,
+}
+
+impl Inbox {
+    fn new() -> Self {
+        Inbox {
+            line: [0; 64],
+            len: 0,
+        }
+    }
+
+    /// Reads what the host has sent so far, without blocking, and acts on each complete line.
+    fn poll(&mut self, fd: usize, child: isize) {
+        let mut byte = [0u8; 1];
+        loop {
+            let n = unsafe { syscall(SYS_READ, fd, byte.as_mut_ptr() as usize, 1, 0, 0) };
+            if n != 1 {
+                return;
+            }
+            if byte[0] == b'\n' {
+                self.handle(child);
+                self.len = 0;
+            } else if self.len < self.line.len() {
+                self.line[self.len] = byte[0];
+                self.len += 1;
+            }
+        }
+    }
+
+    fn handle(&self, child: isize) {
+        if let Some(number) = self.line[..self.len].strip_prefix(b"kill ")
+            && let Some(signal) = parse_u32(number)
+        {
+            unsafe { syscall(SYS_KILL, child as usize, signal as usize, 0, 0, 0) };
+        }
+    }
+}
+
+/// Waits for `pid` and returns its exit status as the entrypoint reports it. While it runs, the
+/// host's requests are read through `inbox`.
+fn wait_for(fd: usize, pid: isize, inbox: &mut Inbox) -> u32 {
     let mut status: i32 = 0;
+    let pause = Timespec {
+        seconds: 0,
+        nanoseconds: 10_000_000,
+    };
     loop {
         let r = unsafe {
             syscall(
                 SYS_WAIT4,
                 pid as usize,
                 &mut status as *mut i32 as usize,
-                0,
+                WNOHANG,
                 0,
                 0,
             )
@@ -343,7 +428,19 @@ fn wait_for(fd: usize, pid: isize) -> u32 {
         if r == pid {
             break;
         }
-        if r < 0 && r != EINTR {
+        if r == 0 {
+            inbox.poll(fd, pid);
+            unsafe {
+                syscall(
+                    SYS_NANOSLEEP,
+                    &pause as *const Timespec as usize,
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+            };
+        } else if r < 0 && r != EINTR {
             fail_errno(fd, b"error wait", r);
         }
     }
@@ -433,6 +530,10 @@ pub extern "C" fn guest_main(_stack: usize) -> ! {
         }
     }
 
+    // Tell the host the process is set up, and wait for it to release the entrypoint.
+    write_all(fd, b"ready\n");
+    wait_for_start(fd);
+
     let pid = unsafe { syscall(SYS_CLONE, SIGCHLD, 0, 0, 0, 0) };
     if pid < 0 {
         fail_errno(fd, b"error fork", pid);
@@ -441,7 +542,10 @@ pub extern "C" fn guest_main(_stack: usize) -> ! {
         run_entrypoint(fd, &cfg);
     }
 
-    let code = wait_for(fd, pid);
+    // From here on the socket is read without blocking, so kill requests reach the entrypoint.
+    unsafe { syscall(SYS_FCNTL, fd, F_SETFL, O_NONBLOCK, 0, 0) };
+    let mut inbox = Inbox::new();
+    let code = wait_for(fd, pid, &mut inbox);
     write_all(fd, b"exit ");
     write_number(fd, code);
     write_all(fd, b"\n");

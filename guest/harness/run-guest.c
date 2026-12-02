@@ -57,8 +57,12 @@ static void send_config(int conn) {
 
 // libkrun ends the process when the VM stops, so the harness finishes as soon as the init has
 // reported the exit status, which comes before the VM powers off.
-static void handle_line(const char *line) {
+static void handle_line(int conn, const char *line) {
     fprintf(stderr, "guest: %s\n", line);
+    if (strcmp(line, "ready") == 0) {
+        // The guest is set up. Release the entrypoint.
+        dprintf(conn, "start\n");
+    }
     if (strncmp(line, "exit ", 5) == 0) {
         g_exit_code = atoi(line + 5);
         g_boot_seconds = seconds_since_start();
@@ -84,7 +88,7 @@ static void *serve(void *unused) {
         for (ssize_t i = 0; i < n; i++) {
             if (buf[i] == '\n') {
                 line[len] = '\0';
-                handle_line(line);
+                handle_line(conn, line);
                 len = 0;
             } else if (len + 1 < sizeof line) {
                 line[len++] = buf[i];
