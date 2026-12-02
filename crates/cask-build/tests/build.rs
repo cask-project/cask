@@ -78,7 +78,7 @@ fn copy_run_env_and_cmd_produce_layers_and_config() {
     assert!(
         layer_entries(&store, &out.layers[0].digest)
             .iter()
-            .any(|p| p.ends_with("srv/app.txt"))
+            .any(|p| p == "srv/app.txt")
     );
     assert!(
         layer_entries(&store, &out.layers[1].digest)
@@ -361,5 +361,35 @@ fn the_assembled_manifest_names_its_layers_and_config() {
     assert_eq!(
         config["rootfs"]["diff_ids"].as_array().unwrap().len(),
         out.layers.len()
+    );
+}
+
+/// An image built from a scratch base can be materialized back into a rootfs, and the
+/// files in it are the ones the build wrote.
+#[test]
+fn a_built_image_materializes_back_into_its_rootfs() {
+    let work = tempfile::tempdir().unwrap();
+    let context = work.path().join("context");
+    fs::create_dir_all(&context).unwrap();
+    fs::write(context.join("app.txt"), "from the build").unwrap();
+    let store = BlobStore::open(work.path().join("blobs")).unwrap();
+    let steps = parse("FROM scratch\nCOPY app.txt /srv/app.txt\n").unwrap();
+    let scratch = work.path().join("scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    let out = build(
+        &steps,
+        &scratch,
+        &context,
+        &store,
+        &work.path().join("state"),
+        Path::new("/nonexistent"),
+    )
+    .unwrap();
+
+    let rootfs = work.path().join("rootfs");
+    cask_build::materialize(&store, &out.manifest_digest, &rootfs).unwrap();
+    assert_eq!(
+        fs::read_to_string(rootfs.join("srv/app.txt")).unwrap(),
+        "from the build"
     );
 }

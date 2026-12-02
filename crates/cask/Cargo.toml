@@ -5,8 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[dependencies]
+cask-build = { path = "../cask-build" }
+cask-content = { path = "../cask-content" }
 cask-core = { path = "../cask-core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 cask-runtime = { path = "../cask-runtime" }
 
 [dev-dependencies]

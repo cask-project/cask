@@ -63,6 +63,8 @@ dependencies = [
 name = "cask"
 version = "0.1.0"
 dependencies = [
+ "cask-build",
+ "cask-content",
  "cask-core",
  "cask-runtime",
  "serde_json",
@@ -85,11 +87,13 @@ dependencies = [
  "cask-content",
  "cask-core",
  "cask-runtime",
+ "flate2",
  "serde_json",
  "sha2",
  "tar",
  "tempfile",
  "thiserror",
+ "zstd",
 ]
 
 [[package]]
